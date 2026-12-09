@@ -1,0 +1,196 @@
+# env-fam: how much of learning a task is learning the environment?
+
+A pilot of a few days on one RTX PRO 6000 (cluster `gpu_large`, 4g.96gb = the whole card). It checks
+whether the idea behind the larger environment-familiarisation plan makes sense before anything is built
+on it.
+
+**Claim to test.** When GR00T N1.6 learns a LIBERO task from its base weights, much of what changes is
+learning the environment, not the task. So a GR00T that already knows the environment ("LIBERO-GR00T")
+learns a new task by changing far fewer layers, and those layers hold the task-specific part.
+
+**Approach.** Make an approximate LIBERO-GR00T by training five LIBERO-Goal tasks together. Then learn
+five other tasks one at a time, both from base GR00T and from LIBERO-GR00T. Compare which layers change,
+and check by retraining with only a few layers whether those layers are enough.
+
+---
+
+## 1. Setting
+
+**Model.** `nvidia/GR00T-N1.6-3B`, Isaac-GR00T pinned to the commit vla-unlearning uses (`slurm/env.sh`).
+Its trainable parts in NVIDIA's default fine-tune (names as in vla-unlearning's drift output):
+
+| Part | Contents | Role here |
+|---|---|---|
+| projectors | state encoder, action encoder, action decoder, position embedding, VL layer norm | interface: always trainable |
+| DiT input/output | `timestep_encoder`, `proj_out_1`, `proj_out_2` | interface: always trainable |
+| DiT blocks | 32 blocks: odd = self-attention; even = cross-attention, alternating text (0, 4, 8, ...) and image (2, 6, 10, ...) | **ranked units** 1-32 |
+| VLM layers | top 4 LLM layers (12-15) | **ranked units** 33-36 |
+
+The 36 ranked units are what the pilot measures and budgets. The code counts the blocks at load time and
+stops if the layout differs.
+
+**Data.** LIBERO-Goal (`libero_goal_no_noops_1.0.0_lerobot`, the copy vla-unlearning set up on
+`/scratch`): one scene, ten tasks, about 36-48 demos each. Task letters as in vla-unlearning.
+
+| Set | Tasks |
+|---|---|
+| **Familiarisation** (trained together) | A open the middle drawer · B bowl → stove · D open the top drawer, bowl inside · E bowl → top of cabinet · J bowl → plate |
+| **Check** (learned one at a time) | C wine bottle → top of cabinet · F wine bottle → rack · G turn on the stove · H push the plate to the front of the stove · I cream cheese → bowl |
+
+The split keeps task-level transfer low. All bowl-grasping tasks (B, D, E, J) and both drawer tasks
+(A, D) are on the familiarisation side, so the check tasks never grasp an object or use a motion
+(drawer, knob, push) that was trained. What each check task still shares with the familiarisation set:
+
+| Check task | Overlap | Strength |
+|---|---|---|
+| F wine → rack | none (wine bottle and rack never appear) | lowest |
+| G turn on stove | B puts the bowl on the stove: same place, different motion | weak |
+| H push plate | J puts the bowl on the plate, B uses the stove; nothing is pushed | weak |
+| I cream cheese → bowl | the bowl appears, here as a container; cream cheese never appears | weak |
+| C wine → top of cabinet | E puts the bowl in the same place | medium |
+
+Pick-and-place in general (C, F, I) and the scene itself are shared. The scene is the familiarity we want
+to measure. Results are reported per check task, so an effect that follows overlap (C largest, F smallest)
+can be told apart from one that does not.
+
+**Held-out demos.** 5 demos of each check task are held out from training. They give the held-out loss
+curves and the frames on which layer changes are measured (section 4).
+
+**Recipe** (vla-unlearning's). AdamW, lr 1e-4, wd 1e-5, cosine decay, 5% warmup, grad clip 1, batch 16,
+NVIDIA's colour jitter, state dropout 0, relative actions, 16-step action chunks of which 8 are executed,
+real task instructions throughout. The optimizer and schedule restart in every run. Action normalisation
+statistics are pinned to all ten tasks for every run, so they are identical everywhere.
+
+**Rollouts.** 50 episodes per task, one per fixed LIBERO initial state, 300-step limit, 10 settling
+steps. The policy's sampling noise is seeded from each observation plus eval seed 0, so a rollout is
+reproducible however the parallel simulators interleave. Success rate with a 95% Wilson interval (about ±0.1 at
+50 episodes). Rendering is Mesa software EGL (MIG slices have no graphics API).
+
+## 2. Stage 1: LIBERO-GR00T
+
+Train base GR00T on A, B, D, E, J together, with the default trainable scope (projectors, DiT, top-4 VLM
+layers) and their real instructions. Each batch draws equally from the five tasks. 20k steps (a single
+task reached 0.98 at 10k steps in vla-unlearning; five tasks share the steps here), saved at 10k and 20k.
+
+Rollouts at 20k on A, B, D, E, J: LIBERO-GR00T should do these tasks well (average success about 0.8 or
+more). If it does not, training continues from 20k before stage 2 starts. This model does know its five
+tasks; that is accepted for the pilot.
+
+## 3. Stage 2: learning each check task from both starts
+
+Learn each check task (C, F, G, H, I) separately, from **base** and from **LIBERO-GR00T**: 10 runs.
+Same trainable scope as stage 1 (all interface parts and all 36 units), 3k steps, the task's training
+demos only. Held-out loss is logged every 250 steps.
+
+Rollouts: every run's final weights on its task. For F, G and I also at steps 500 and 1000, to compare
+how fast each start learns. Floors: base and LIBERO-GR00T on C, F, G, H, I before any learning
+(LIBERO-GR00T should be near 0; if it is not, a task leaked).
+
+## 4. Measuring how much each layer changed
+
+Raw weight changes are a poor measure here: AdamW moves every trainable weight at a similar rate whether
+it is needed or not. So each unit's change is measured by its effect, on the held-out frames of the task
+(64 frames, fixed noise and diffusion timesteps):
+
+    change(unit) = ||f_after(x) - f_before(x)|| / ||f_before(x)||
+
+where f is the unit (a DiT block or VLM layer) with its weights before or after the fine-tune, and x is
+the input that unit receives in the model before the fine-tune. Feeding both versions the same x
+isolates the unit's own change from the changes of the layers below it.
+
+**Readouts** for each (start, task):
+
+1. **Profile:** the change of each of the 36 units, base and LIBERO-GR00T side by side.
+2. **Concentration:** how many units hold 80% of the summed change. The claim predicts fewer from
+   LIBERO-GR00T.
+3. **Environment layers:** units in base's top list but not LIBERO-GR00T's. Base had to change them;
+   LIBERO-GR00T had already learned them in stage 1.
+4. **Task layers:** units in the top list from both starts, and how consistent LIBERO-GR00T's top units
+   are across C, F, G, H, I. A common set across tasks is what continual learning would be built on.
+
+## 5. Stage 3: are the top layers enough?
+
+A unit can change a lot without being needed, so the ranking is checked by retraining.
+
+**Top-k check.** For F, G and I (the least overlap), and from each start: rank the 36 units by that start's
+own stage-2 change on that task. Then retrain the task from the same start with only the top **2** or top
+**8** units trainable, plus the interface parts; the other units are frozen. Everything else as in stage 2.
+The stage-2 run is the all-36 point. 3 tasks × 2 starts × 2 budgets = **12 runs**.
+
+The two starts usually get different top units. That is intended: the check compares how many units each
+start needs, each with its own best units.
+
+**Controls** (all at top 2):
+
+| Control | Runs | What it separates |
+|---|---|---|
+| **Swap**: LIBERO-GR00T trained with base's top 2; base trained with LIBERO-GR00T's top 2 | 6 | if LIBERO-GR00T also learns with base's units and base fails with LIBERO-GR00T's, the start makes the difference, not the particular units |
+| **Random**: LIBERO-GR00T trained with 2 random units (drawn once per task, fixed seed, recorded) | 3 | if random units work as well as the top 2, the task does not sit in specific layers (familiarisation just makes the task easy); if clearly worse, it does |
+
+Every stage-3 run is rolled out (50 episodes) at its final weights.
+
+**Expected reading** (made-up numbers, for one task):
+
+| Start | all 36 | top 8 | top 2 |
+|---|---|---|---|
+| LIBERO-GR00T | 0.96 | 0.94 | 0.92 |
+| base | 0.96 | 0.70 | 0.30 |
+
+## 6. Runs and cost
+
+| Stage | Training runs | Steps each | Rollout evaluations |
+|---|---|---|---|
+| 1 LIBERO-GR00T | 1 | 20k | 5 |
+| floors (no training) | – | – | 10 |
+| 2 check tasks × 2 starts | 10 | 3k | 10 final + 12 at 500/1000 steps |
+| 3 top-k | 12 | 3k | 12 |
+| 3 swap + random | 9 | 3k | 9 |
+| **Total** | **32** | **113k** | **58** (2,900 episodes) |
+
+vla-unlearning measured 1.45 steps/s at 33 GB peak for a default-scope run on an A6000. The PRO 6000 rate
+and the rollout time under software rendering are measured by the smoke test (section 9), and this
+table is re-sized from those numbers before launch. If it must shrink, cut in this order: the 500/1000-step
+rollouts (the held-out loss curves remain), stage 2 for C and H, the top-8 budget.
+
+## 7. Decision
+
+| Outcome | Reading | Next |
+|---|---|---|
+| On at least 2 of F, G, I: LIBERO-GR00T at top 2 within 0.1 of its all-36 success, base at top 2 clearly below its own; random clearly below top 2; stage-2 concentration agrees | familiarisation does shrink what a task needs, into specific layers | scale up: a cleaner LIBERO-GR00T that knows no task, more scenes, seeds; then continual learning and unlearning on the task layers |
+| LIBERO-GR00T works with random units as well | tasks become easy after familiarisation, but not in specific layers | still a finding; the later plan uses low-budget adapters rather than a fixed layer set |
+| Both starts succeed at top 2 | the budget is too coarse | add top 1, or low-rank (LoRA) changes inside a unit |
+| Both fail at top 2 | the budget may be too small, or the learning rate too low for 2 units | rerun the top-2 runs at 3× the learning rate; read top 8 |
+| No difference between the starts at any budget | familiarisation does not shrink what a task needs | stop this line; write up where GR00T's task changes go |
+
+**Limits of the pilot.** One seed, one scene, five check tasks (three for stage 3). LIBERO-GR00T knows its
+five tasks, so "environment" here includes some task knowledge. Each start's ranking comes from its own
+fine-tune on the same task, so each gets its best-case set; both get the same advantage.
+
+## 8. Outputs
+
+Each run keeps its config, the trainable weights it changed (fp32), its training and held-out loss log,
+and its rollout results. Stage-2 runs also keep their per-unit change profile. The report builds:
+
+- the per-unit change profiles (stage 2), base vs LIBERO-GR00T, per task;
+- the concentration table and the overlap of top units across tasks and between starts;
+- success vs budget (2, 8, 36) per task and start, with the swap and random controls;
+- learning speed (500 / 1000 / 3000 steps) and held-out loss curves;
+- the decision of section 7.
+
+## 9. Order of work
+
+1. **Code** (this repo): a trimmed copy of vla-unlearning's model, data, training and LIBERO evaluation
+   code, without the unlearning methods. It reuses vla-unlearning's cluster environments, GR00T
+   checkpoint and dataset on `/scratch` (no new setup). New parts: multi-task batches with equal task
+   shares, the held-out split, trainable scopes (`default`, `units:<list>`), the per-unit change
+   measurement, the run plan, and a resumable worker that runs two trainings at once on the card and
+   rollouts on its 24 CPUs.
+2. **CPU checks** on a laptop with a tiny stand-in for GR00T: scopes freeze exactly what they should,
+   held-out demos never enter training, the change measurement gives 0 for an unchanged unit and the
+   known value for a planted change, unit selection (top-k, swap, random) is deterministic, a killed run
+   resumes to the same result.
+3. **Smoke test** (one short `gpu_large` job, about 1 h): 50 steps of each scope, one 5-episode rollout,
+   one change measurement, a kill and resume. It records steps/s (one and two trainings at once), peak GPU
+   memory and RAM, and seconds per episode. Section 6 is then re-sized.
+4. **Pilot:** stages 1-3 in one or two 48 h `gpu_large` jobs, resubmitted until the plan is done.
+5. **Report** (section 8).

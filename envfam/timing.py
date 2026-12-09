@@ -1,0 +1,168 @@
+"""Speed, memory and the projected pilot time: section 7 of the report (envfam/report.py).
+
+Reads the training logs (steps/s, data wait, GPU memory), the worker's schedule (item start and end times,
+to tell solo from concurrent training and to get load overheads), its usage log (the job's RAM) and the
+rollout results (seconds per episode). In the smoke test it projects the pilot's time from them.
+"""
+
+import json
+import math
+import statistics
+
+from envfam.config import PILOT_BUDGET_TASKS, PILOT_CHECK, RUNS_DIR, SCALE, Recipe
+from envfam.plan import items, key
+from envfam.runs import Run, eval_result
+
+GPU_SLOTS = 2
+
+
+def schedule() -> dict[str, list[tuple[float, float]]]:
+    """{item key: [(start, end)]} from the worker's schedule log."""
+    path = RUNS_DIR / "_logs" / "schedule.jsonl"
+    spans, open_ = {}, {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            e = json.loads(line)
+            if e["event"] == "start":
+                open_[e["item"]] = e["time"]
+            elif e["item"] in open_:
+                spans.setdefault(e["item"], []).append((open_.pop(e["item"]), e["time"]))
+    return spans
+
+
+def peak_job_ram() -> float | None:
+    path = RUNS_DIR / "_logs" / "usage.jsonl"
+    if not path.exists():
+        return None
+    values = [json.loads(line).get("job_ram_gb") for line in path.read_text().splitlines()]
+    values = [v for v in values if v is not None]
+    return max(values) if values else None
+
+
+def _yn(x) -> str:
+    return "-" if x is None else ("yes" if x else "no")
+
+
+def training_stats(spans: dict) -> list[dict]:
+    """Per trained run: speed (median of the logged windows after the first), data wait, memory, wall time,
+    and whether another GPU item ran during most of it."""
+    gpu_spans = [(k, s) for k, v in spans.items() if not k.startswith("eval:") for s in v]
+    stats = []
+    for item in items():
+        if item["kind"] != "train":
+            continue
+        run = Run(item["run"])
+        log = [r for r in run.train_log() if "steps_per_s" in r]
+        if len(log) < 2:
+            continue
+        own = spans.get(key(item), [])
+        concurrent = None
+        if own:
+            s0, e0 = own[-1]
+            others = sum(max(0, min(e, e0) - max(s, s0)) for k, (s, e) in gpu_spans if k != key(item))
+            concurrent = others / max(1e-9, e0 - s0) > 0.5
+        info = run.read_json("run.json") if (run.dir / "run.json").exists() else {}
+        stats.append({
+            "run": run.name, "scope": "units" if run.budget else "default", "steps": run.steps,
+            "params": info.get("model", {}).get("trainable_params"),
+            "rate": statistics.median(r["steps_per_s"] for r in log[1:]),
+            "wait": statistics.median(r["data_wait_frac"] for r in log[1:]),
+            "peak": max(r.get("peak_mem_gb", 0) for r in log),
+            "reserved": max(r.get("peak_reserved_gb", 0) for r in log),
+            "device": max(r.get("device_used_gb", 0) for r in log),
+            "device_total": max(r.get("device_total_gb", 0) for r in log),
+            "wall": sum(e - s for s, e in own) / 60 if own else None, "concurrent": concurrent,
+        })
+    return stats
+
+
+def rollout_stats() -> list[dict]:
+    out = []
+    for item in items():
+        if item["kind"] != "eval":
+            continue
+        for t in item["tasks"]:
+            r = eval_result(item["run"], item["weights"], t)
+            if r and any("seconds" in e for e in r["episodes"]):
+                out.append({"key": key(item), "task": t, "episodes": len(r["episodes"]),
+                            "ep_s": statistics.mean(e["seconds"] for e in r["episodes"] if "seconds" in e),
+                            "wall": r["wall_s_since_start"], "workers": r.get("sim_workers") or 1})
+    return out
+
+
+def section(lines: list[str]) -> None:
+    spans = schedule()
+    stats = training_stats(spans)
+    lines += ["## 7. Speed and memory", "",
+              "Training speed: median of the logged windows after the first. Concurrent: another GPU item ran during "
+              "most of it. GPU memory: this run's peak allocated / reserved, and the most the whole card held (all "
+              "processes) at a logged step.", "",
+              "| run | trainable | steps | steps/s | concurrent | data wait | peak alloc / reserved GB | card GB | wall min |",
+              "|---|---|---|---|---|---|---|---|---|"]
+    for s in stats:
+        params = "-" if s["params"] is None else f"{s['params'] / 1e6:.0f} M"
+        wall = "-" if s["wall"] is None else f"{s['wall']:.1f}"
+        lines.append(f"| {s['run']} | {params} | {s['steps']} | {s['rate']:.2f} | {_yn(s['concurrent'])} | "
+                     f"{s['wait']:.0%} | {s['peak']:.1f} / {s['reserved']:.1f} | "
+                     f"{s['device']:.1f} of {s['device_total']:.0f} | {wall} |")
+    ram = peak_job_ram()
+    lines += ["", "Job RAM (sampled every minute): peak " + ("-" if ram is None else f"{ram:.1f} GB") + "."]
+    evals = rollout_stats()
+    if evals:
+        lines.append(f"Rollouts: {len(evals)} task evaluations, mean {statistics.mean(e['ep_s'] for e in evals):.0f} s "
+                     f"per episode in one simulator process, {statistics.median(e['workers'] for e in evals):.0f} "
+                     "processes in parallel.")
+    lines.append("")
+    if SCALE == "smoke":
+        projection(lines, stats, evals, spans)
+
+
+def projection(lines: list[str], stats: list[dict], evals: list[dict], spans: dict) -> None:
+    """The pilot's time from the smoke test's speeds. Rough: the smoke test's rollouts mostly fail and so run to
+    the step limit, which makes the rollout estimate an upper bound."""
+    pilot = Recipe()
+    if not stats or not evals:
+        lines += ["Projection: not enough measurements yet.", ""]
+        return
+
+    def rate(scope):
+        rates = ([s["rate"] for s in stats if s["scope"] == scope and s["concurrent"]]
+                 or [s["rate"] for s in stats if s["scope"] == scope])
+        return statistics.median(rates) if rates else None
+
+    overheads = [s["wall"] * 60 - s["steps"] / s["rate"] for s in stats if s["wall"]]
+    overhead = statistics.median(overheads) if overheads else 300.0
+    change_walls = [e - s for k, v in spans.items() if k.startswith("change:") for s, e in v]
+    change_s = statistics.median(change_walls) if change_walls else 600.0
+    r_def = rate("default")
+    r_units = rate("units") or r_def
+    n_check, n_budget = len(PILOT_CHECK), len(PILOT_BUDGET_TASKS)
+    n_stage3 = n_budget * (2 * len(pilot.budgets) + 3)
+    n_speed = 2 * n_budget * len(pilot.speed_snapshots)
+    gpu_s = (overhead * (1 + 2 * n_check + n_stage3) + pilot.libero_steps / r_def
+             + 2 * n_check * pilot.task_steps / r_def + n_stage3 * pilot.task_steps / r_units + 2 * n_check * change_s)
+    libero_s = overhead + pilot.libero_steps / r_def
+
+    ep_s = statistics.mean(e["ep_s"] for e in evals)
+    workers = statistics.median(e["workers"] for e in evals)
+    per_task_s = math.ceil(pilot.eval_episodes / workers) * ep_s
+    eval_overheads = []
+    for k, v in spans.items():
+        tasks = [e for e in evals if e["key"] == k]
+        if k.startswith("eval:") and tasks:
+            eval_overheads.append(sum(e - s for s, e in v) - max(t["wall"] for t in tasks))
+    eval_overhead = statistics.median(eval_overheads) if eval_overheads else 180.0
+    n_eval_items = 3 + 2 * n_check + n_speed + n_stage3  # floors x2 and the gate, stage 2, snapshots, stage 3
+    n_eval_tasks = 3 * n_check + 2 * n_check + n_speed + n_stage3
+    eval_s = n_eval_items * eval_overhead + n_eval_tasks * per_task_s
+
+    lines += ["### Projected pilot time (from this smoke test)", "",
+              f"- Training: {r_def:.2f} steps/s with all units, {r_units:.2f} with a few (concurrent runs where "
+              f"measured); {overhead / 60:.1f} min to load per training; {change_s / 60:.1f} min per change measurement.",
+              f"- GPU items: {gpu_s / 3600:.1f} h of work, about {gpu_s / 3600 / GPU_SLOTS:.1f} h on {GPU_SLOTS} slots; "
+              f"LIBERO-GR00T alone takes {libero_s / 3600:.1f} h (everything from it waits for it).",
+              f"- Rollouts: {n_eval_tasks} task evaluations x {pilot.eval_episodes} episodes, {per_task_s / 60:.1f} min "
+              f"per task with {workers:.0f} simulator processes, plus {eval_overhead / 60:.1f} min per item to load: "
+              f"{eval_s / 3600:.1f} h on one rollout slot (an upper bound).",
+              f"- Rough total: max(GPU, rollouts) ≈ {max(gpu_s / GPU_SLOTS, eval_s) / 3600:.0f} h, plus waiting between "
+              "stages. PLAN.md section 6 lists what to cut if this is too long.", ""]

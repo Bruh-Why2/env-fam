@@ -1,0 +1,244 @@
+"""Run names and unit choice (envfam/runs.py), the plan (envfam/plan.py), the worker (envfam/worker.py) with
+stand-in commands, and the report's decision (envfam/report.py) on made-up results.
+
+    python tests/test_plan_worker.py
+"""
+
+import fakes  # noqa: F401  (first: sets the runs directory)
+import io
+import json
+from contextlib import redirect_stdout
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+from envfam import plan as planmod
+from envfam import worker
+from envfam.config import RECIPE, RUNS_DIR
+from envfam.runs import Run
+from envfam.units import choose_units, random_units, ranking
+
+FAKE_ITEM = str(Path(__file__).with_name("fake_item.py"))
+
+
+def fake_command(item):
+    cmd = [sys.executable, FAKE_ITEM, item["kind"], item["run"]]
+    if item["kind"] == "eval":
+        cmd += [item["weights"], ",".join(planmod.eval_todo(item))]
+    return cmd
+
+
+def run_worker(sleep=lambda s: None, argv=("worker",), **env):
+    """worker.main() with stand-in commands and no waiting; returns (exit code, output)."""
+    out = io.StringIO()
+    code = 0
+    handlers = signal.getsignal(signal.SIGUSR1), signal.getsignal(signal.SIGTERM)
+    with patch.object(worker, "command", fake_command), patch.object(worker.time, "sleep", sleep), \
+            patch.dict("os.environ", env), patch.object(sys, "argv", list(argv)), redirect_stdout(out):
+        try:
+            worker.main()
+        except SystemExit as e:
+            code = e.code
+        finally:
+            signal.signal(signal.SIGUSR1, handlers[0])
+            signal.signal(signal.SIGTERM, handlers[1])
+    return code, out.getvalue()
+
+
+class Exited:
+    """A finished subprocess, for worker.finish."""
+
+    def __init__(self, code):
+        self.returncode = code
+
+
+class RunTests(unittest.TestCase):
+    def test_names(self):
+        self.assertEqual(Run("libero").tasks, ("A", "B", "D", "E", "J"))
+        r = Run("libero/F/swap2")
+        self.assertEqual((r.start, r.task, r.budget, r.stage), ("libero", "F", ("swap", 2), 3))
+        self.assertEqual(r.ranking_run.name, "base/F")
+        self.assertEqual(Run("base/G/top8").ranking_run.name, "base/G")
+        self.assertIsNone(Run("libero/I/rand2").ranking_run)
+        self.assertEqual(Run("base/F").save_at, RECIPE.speed_snapshots)  # budget tasks only
+        self.assertEqual(Run("base/C").save_at, ())
+        self.assertEqual(Run("libero/F/top2").save_at, ())
+        self.assertEqual([p.name for p in Run("libero/F/top2").weight_files()],
+                         ["weights.safetensors", "weights.safetensors"])
+        self.assertEqual(Run("libero/F/top2").weight_files()[0].parent.name, "libero")
+        for bad in ("libero/A", "base/F/top0", "x/F", "base/F/foo2", "base"):
+            with self.assertRaises(ValueError):
+                Run(bad)
+
+    def test_unit_choice(self):
+        fakes.clear_runs()
+        units = fakes.default_units()
+        values = {u: 0.1 for u in units}
+        values[units[4]], values[units[7]], values[units[2]] = 0.9, 0.5, 0.5  # a tie between 7 and 2
+        Run("base/F").write_json("change.json", {"units": {u: {"change": v} for u, v in values.items()}})
+        self.assertEqual(ranking(Run("base/F").read_json("change.json"))[:3], [units[4], units[2], units[7]])
+        self.assertEqual(choose_units(Run("base/F/top2"), units), [units[2], units[4]])  # model order
+        self.assertEqual(choose_units(Run("libero/F/swap2"), units), [units[2], units[4]])  # base's ranking
+        with self.assertRaises(RuntimeError):
+            choose_units(Run("base/F/swap2"), units)  # libero/F's profile does not exist
+        r = random_units(units, "F", 2)
+        self.assertEqual(r, random_units(units, "F", 2))
+        self.assertEqual(len(r), 2)
+        self.assertIsNone(choose_units(Run("base/F"), units))
+
+
+class PlanTests(unittest.TestCase):
+    def test_counts_match_plan_md(self):
+        items = planmod.items()
+        kinds = [i["kind"] for i in items]
+        self.assertEqual(kinds.count("train"), 32)
+        self.assertEqual(kinds.count("change"), 10)
+        self.assertEqual(sum(len(i["tasks"]) for i in items if i["kind"] == "eval"), 58)
+        self.assertEqual(len({planmod.key(i) for i in items}), len(items))
+
+    def test_readiness(self):
+        fakes.clear_runs()
+        wait = {planmod.key(i): planmod.waiting_for(i) for i in planmod.items()}
+        self.assertIsNone(wait["train:libero"])
+        self.assertIsNone(wait["train:base/F"])
+        self.assertIsNone(wait["eval:base:base:F,G,I,C,H"])
+        self.assertIn("not trained", wait["train:libero/F"])
+        self.assertIn("change profile", wait["train:base/F/top2"])
+        Run("libero").dir.mkdir(parents=True)
+        Run("libero").weights_path().write_text("")
+        self.assertIn("gate", planmod.waiting_for({"kind": "train", "run": "libero/F"}))
+        out = planmod.eval_dir("libero", "final")
+        out.mkdir(parents=True)
+        for t in "ABDEJ":
+            (out / f"{t}.json").write_text(json.dumps({"success_rate": 0.5}))
+        self.assertIn("gate failed", planmod.waiting_for({"kind": "train", "run": "libero/F"}))
+        for t in "ABDEJ":
+            (out / f"{t}.json").write_text(json.dumps({"success_rate": 0.85}))
+        self.assertIsNone(planmod.waiting_for({"kind": "train", "run": "libero/F"}))
+
+
+class WorkerTests(unittest.TestCase):
+    def test_full_plan_runs_in_dependency_order(self):
+        fakes.clear_runs()
+        code, out = run_worker()
+        self.assertEqual(code, 0, out)
+        self.assertIn("all items done", out)
+        self.assertTrue(all(planmod.is_done(i) for i in planmod.items()))
+        events = [json.loads(line) for line in (RUNS_DIR / "_logs" / "schedule.jsonl").read_text().splitlines()]
+        ended = {}
+        for i, e in enumerate(events):
+            if e["event"] == "end":
+                ended[e["item"]] = i
+        starts = {e["item"]: i for i, e in enumerate(events) if e["event"] == "start"}
+        self.assertLess(ended["change:base/F"], starts["train:base/F/top2"])
+        self.assertLess(ended["change:libero/F"], starts["train:base/F/swap2"])
+        self.assertLess(ended["eval:libero:final:A,B,D,E,J"], starts["train:libero/F"])
+        # never more than 2 GPU items and 1 rollout at once
+        running = {"gpu": 0, "eval": 0}
+        for e in events:
+            slot = "eval" if e["item"].startswith("eval:") else "gpu"
+            running[slot] += 1 if e["event"] == "start" else -1
+            self.assertLessEqual(running["gpu"], 2)
+            self.assertLessEqual(running["eval"], 1)
+
+    def test_a_failure_blocks_only_what_needs_it(self):
+        fakes.clear_runs()
+        code, out = run_worker(EF_FAKE_FAIL="change:base/F")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAILED change:base/F", out)
+        self.assertTrue((RUNS_DIR / "_failed" / "change_base~F.json").exists())
+        self.assertFalse(Run("base/F/top2").done)
+        self.assertFalse(Run("libero/F/swap2").done)  # needs base/F's profile
+        self.assertTrue(Run("base/G/top2").done)
+        self.assertTrue(Run("base/F/swap2").done)  # needs libero/F's profile only
+        code, out = run_worker()  # a rerun skips the failure ...
+        self.assertEqual(code, 1)
+        code, out = run_worker(argv=("worker", "--retry-failed"))  # ... until asked to retry
+        self.assertEqual(code, 0, out)
+        self.assertTrue(all(planmod.is_done(i) for i in planmod.items()))
+
+    def test_stop_signal_finishes_running_items_then_exits_2(self):
+        fakes.clear_runs()
+        sent = []
+
+        def signal_once(_seconds):  # Slurm's USR1, at the worker's first pause
+            if not sent:
+                sent.append(True)
+                os.kill(os.getpid(), signal.SIGUSR1)
+
+        code, out = run_worker(sleep=signal_once)
+        self.assertEqual(code, 2, out)
+        self.assertIn("starting no new items", out)
+        self.assertFalse((RUNS_DIR / "_failed").exists())
+        started = [json.loads(line)["item"] for line in (RUNS_DIR / "_logs" / "schedule.jsonl").read_text().splitlines()
+                   if json.loads(line)["event"] == "start"]
+        self.assertEqual(len(started), 3)  # the first round only: 2 GPU slots and 1 rollout slot
+        self.assertTrue(all(planmod.is_done(i) for i in planmod.items() if planmod.key(i) in started))
+        code, out = run_worker()  # the successor carries on
+        self.assertEqual(code, 0, out)
+
+    def test_killed_at_the_job_end_is_not_a_failure(self):
+        fakes.clear_runs()
+        item = {"kind": "train", "run": "base/F"}
+        with redirect_stdout(io.StringIO()) as out:
+            worker.finish(item, Exited(-signal.SIGTERM), time.time(), stopping=True)
+            worker.finish(item, Exited(128 + signal.SIGKILL), time.time(), stopping=True)  # via a shell
+        self.assertIn("interrupted", out.getvalue())
+        self.assertFalse(planmod.failed_path(item).exists())
+        with redirect_stdout(io.StringIO()):
+            worker.finish(item, Exited(1), time.time(), stopping=True)  # an error while stopping still fails
+        self.assertTrue(planmod.failed_path(item).exists())
+        planmod.failed_path(item).unlink()
+        with redirect_stdout(io.StringIO()):
+            worker.finish(item, Exited(-signal.SIGTERM), time.time(), stopping=False)  # killed for another reason
+        self.assertTrue(planmod.failed_path(item).exists())
+
+    def test_status_shows_what_the_live_worker_runs(self):
+        fakes.clear_runs()
+        (RUNS_DIR / "_worker.json").write_text(json.dumps({"job": "777"}))
+        (RUNS_DIR / "_logs").mkdir()
+        events = [("start", "train:libero", "777"), ("start", "train:base/F", "777"), ("end", "train:base/F", "777"),
+                  ("start", "train:base/G", "555")]  # 555: an earlier job's item, cut off
+        (RUNS_DIR / "_logs" / "schedule.jsonl").write_text(
+            "".join(json.dumps({"event": e, "item": i, "job": j, "time": 0}) + "\n" for e, i, j in events))
+        with patch.object(worker, "_alive", lambda job: True):
+            self.assertEqual(worker.running_now(), {"train:libero"})
+            code, out = run_worker(argv=("worker", "--status"))
+        self.assertEqual(code, 0)
+        self.assertIn("running  train:libero\n", out)
+        self.assertIn("ready    train:base/G\n", out)
+        with patch.object(worker, "_alive", lambda job: False):
+            self.assertEqual(worker.running_now(), set())
+
+    def test_second_worker_refused_while_first_lives(self):
+        fakes.clear_runs()
+        (RUNS_DIR / "_worker.json").write_text(json.dumps({"job": "424242"}))
+        with patch.object(worker, "_alive", lambda job: True), patch.object(worker, "JOB", "999"):
+            with self.assertRaises(SystemExit):
+                worker.acquire()
+        with patch.object(worker, "_alive", lambda job: False), patch.object(worker, "JOB", "999"):
+            worker.acquire()  # a dead owner's lock is taken over
+
+
+class ReportTests(unittest.TestCase):
+    def test_report_on_made_up_results(self):
+        fakes.clear_runs()
+        run_worker()
+        from envfam import report
+
+        out = fakes.TMP / "report"
+        with patch.object(sys, "argv", ["report", "--out", str(out)]), redirect_stdout(io.StringIO()):
+            report.main()
+        text = (out / "summary.md").read_text()
+        self.assertIn("**Supported**", text)
+        self.assertIn("| F | yes | no | yes | yes |", text)
+        rows = (out / "change_profiles.csv").read_text().splitlines()
+        self.assertEqual(len(rows), 1 + 10 * len(fakes.default_units()))
+
+
+if __name__ == "__main__":
+    unittest.main()

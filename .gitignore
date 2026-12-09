@@ -1,0 +1,6 @@
+slurm/env.local.sh
+runs/
+data/
+__pycache__/
+*.pyc
+*.out
