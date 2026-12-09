@@ -36,6 +36,10 @@ print(f"flash-attn ok (max difference to PyTorch {err:.1e})")
 PY
 "$MAIN_PY" -c "import envfam.change, envfam.train_run, envfam.eval.serve, envfam.report; print('envfam imports ok')" ||
     fail "envfam does not import in the GR00T environment"
+# GR00T's processor (tokenizer, image transforms, pinned statistics): what every training, change measurement
+# and policy server builds first. Seconds, no model weights.
+"$MAIN_PY" -c "from envfam.model import build_processor, gr00t_config; build_processor(gr00t_config()); print('GR00T processor ok')" ||
+    fail "GR00T's processor cannot be built"
 "$SIM_PY" -c "import mujoco, robosuite, libero.libero; print('sim env ok: mujoco', mujoco.__version__)" ||
     fail "the simulator environment does not import"
 # What envfam/eval/libero_client.py imports there, from where slurm/eval.sh starts it (this folder): envfam,

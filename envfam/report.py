@@ -232,8 +232,8 @@ def section_decision(lines: list[str], verdicts: list[dict]) -> None:
     def count(pred):
         return sum(bool(pred(v)) for v in done)
 
-    if count(lambda v: v["libero_ok"] and not v["base_ok"] and v["random_below"]) >= need and \
-            count(lambda v: v["concentrated"]) >= need:
+    # Every condition must hold on the same task, on at least `need` tasks (PLAN.md section 7).
+    if count(lambda v: v["libero_ok"] and not v["base_ok"] and v["random_below"] and v["concentrated"]) >= need:
         outcome = "**Supported**: familiarisation shrinks what a task needs, into specific units. Next: scale up."
     elif count(lambda v: v["libero_ok"] and not v["base_ok"] and not v["random_below"]) >= need:
         outcome = ("**Tasks become easy, but not in specific units**: LIBERO-GR00T learns with random units too. "

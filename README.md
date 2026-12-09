@@ -111,8 +111,11 @@ restarts from the base model (the schedule depends on the step count).
 
 `$EF_RUNS_DIR/<run>/` per run (see `envfam/runs.py`): weights (only what the run trained, fp32), snapshots,
 `run.json` (units, parameter counts, commit, job), `train_log.jsonl`, `change.json` (stage 2),
-`eval/<weights>/<task>.json` (rollouts). About 110 GB in total, mostly the stage-2 weights (snapshots
-only for the budget tasks F, G, I).
+`eval/<weights>/<task>.json` (rollouts). About 200 GB in total. A file with every trained parameter is 6.5 GB
+(1.62 billion parameters in fp32, as counted in vla-unlearning's runs); the pilot keeps 24 of them
+(LIBERO-GR00T and its 10k snapshot, the 10 stage-2 runs, their 12 snapshots at 500 and 1000 steps: ~155 GB)
+and 21 stage-3 files of 1.7-2.7 GB (~40 GB). A running training of all units adds its resume.pt (~19 GB)
+until it finishes. If space runs short, the 12 stage-2 snapshots (~78 GB) can go once their rollouts are done.
 
 Rollouts are reproducible: the policy server reseeds the sampling noise from each observation (and the
 recipe's `eval_seed`), so the same observation gets the same noise however the parallel simulators'

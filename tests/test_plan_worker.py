@@ -241,6 +241,24 @@ class ReportTests(unittest.TestCase):
         rows = (out / "change_profiles.csv").read_text().splitlines()
         self.assertEqual(len(rows), 1 + 10 * len(fakes.default_units()))
 
+    def test_supported_needs_every_condition_on_the_same_tasks(self):
+        from envfam import report
+
+        def verdict(task, libero_ok, base_ok, random_below, concentrated):
+            return {"task": task, "complete": True, "libero_ok": libero_ok, "base_ok": base_ok,
+                    "random_below": random_below, "concentrated": concentrated}
+
+        # F and G pass the success conditions, G and I the concentration one: only G passes all of them.
+        verdicts = [verdict("F", True, False, True, False), verdict("G", True, False, True, True),
+                    verdict("I", False, False, False, True)]
+        lines = []
+        report.section_decision(lines, verdicts)
+        self.assertNotIn("**Supported**", "\n".join(lines))
+        verdicts[0]["concentrated"] = True  # now F and G pass everything
+        lines = []
+        report.section_decision(lines, verdicts)
+        self.assertIn("**Supported**", "\n".join(lines))
+
     def test_projection_uses_the_slices_gpu_slots(self):
         from envfam import timing
 

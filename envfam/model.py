@@ -26,6 +26,13 @@ HF_KWARGS = {"trust_remote_code": True}
 # --- Building GR00T (needs the GR00T environment; imported lazily so the tests run without it) ----------
 
 
+def _register_gr00t() -> None:
+    """Register GR00T's model and processor classes with transformers' AutoModel / AutoProcessor (importing
+    gr00t.model does it). Without it, AutoProcessor.from_pretrained(BASE_MODEL) fails with "Unrecognized
+    processing class": vla-unlearning imports it at module level, here each builder calls this first."""
+    import gr00t.model  # noqa: F401
+
+
 def gr00t_config():
     """The GR00T Config that launch_finetune.py builds for a LIBERO-Goal fine-tune (default scope)."""
     from gr00t.configs.base_config import get_default_config
@@ -60,6 +67,7 @@ def build_processor(config):
 
     from envfam.data import episode_loader
 
+    _register_gr00t()
     m = config.model
     processor = AutoProcessor.from_pretrained(
         BASE_MODEL,
@@ -90,9 +98,9 @@ def build_processor(config):
 
 def load_base(config, device: str = "cuda"):
     """Base GR00T N1.6 with the default trainable scope."""
-    import gr00t.model  # noqa: F401  (registers the GR00T model classes with transformers)
     from transformers import AutoModel
 
+    _register_gr00t()
     m = config.model
     model, info = AutoModel.from_pretrained(
         BASE_MODEL,
@@ -107,8 +115,9 @@ def load_base(config, device: str = "cuda"):
         output_loading_info=True,
         **HF_KWARGS,
     )
-    # As NVIDIA's setup.py: the base checkpoint may lack the state-dropout mask token (unused: dropout 0). Drawn
-    # from a fixed generator, so every process that builds the base model (training, change, rollouts) has the same.
+    # As NVIDIA's setup.py: fill the state-dropout mask token if the checkpoint lacks it. With state dropout 0
+    # (our config and the checkpoint's) GR00T creates no mask token, so this does nothing in the pilot; it is
+    # kept, from a fixed generator, in case dropout is turned on.
     token = model.action_head.mask_token
     if any("mask_token" in k for k in info.get("missing_keys", [])) and token is not None:
         noise = torch.randn(token.shape, generator=torch.Generator().manual_seed(RECIPE.seed))
