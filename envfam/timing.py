@@ -1,8 +1,9 @@
 """Speed, memory and the projected pilot time: section 7 of the report (envfam/report.py).
 
 Reads the training logs (steps/s, data wait, GPU memory), the worker's schedule (item start and end times,
-to tell solo from concurrent training and to get load overheads), its usage log (the job's RAM) and the
-rollout results (seconds per episode). In the smoke test it projects the pilot's time from them.
+to tell solo from concurrent training and to get load overheads), its usage log (the job's RAM), its setup
+(GPU slice and slots) and the rollout results (seconds per episode). In the smoke test it projects the
+pilot's time from them, for the slice the smoke test ran on.
 """
 
 import json
@@ -13,7 +14,11 @@ from envfam.config import PILOT_BUDGET_TASKS, PILOT_CHECK, RUNS_DIR, SCALE, Reci
 from envfam.plan import items, key
 from envfam.runs import Run, eval_result
 
-GPU_SLOTS = 2
+def worker_setup() -> dict:
+    """The last worker's setup (slice, gpu_slots, eval_slots, cpus), from envfam/worker.py's workers.jsonl."""
+    path = RUNS_DIR / "_logs" / "workers.jsonl"
+    lines = path.read_text().splitlines() if path.exists() else []
+    return json.loads(lines[-1]) if lines else {}
 
 
 def schedule() -> dict[str, list[tuple[float, float]]]:
@@ -93,11 +98,15 @@ def rollout_stats() -> list[dict]:
 def section(lines: list[str]) -> None:
     spans = schedule()
     stats = training_stats(spans)
-    lines += ["## 7. Speed and memory", "",
-              "Training speed: median of the logged windows after the first. Concurrent: another GPU item ran during "
-              "most of it. GPU memory: this run's peak allocated / reserved, and the most the whole card held (all "
-              "processes) at a logged step.", "",
-              "| run | trainable | steps | steps/s | concurrent | data wait | peak alloc / reserved GB | card GB | wall min |",
+    setup = worker_setup()
+    lines += ["## 7. Speed and memory", ""]
+    if setup:
+        lines += [f"GPU slice **{setup.get('slice') or '?'}**: {setup['gpu_slots']} GPU slot(s), {setup['cpus']} CPUs "
+                  "(slurm/slices.sh).", ""]
+    lines += ["Training speed: median of the logged windows after the first. Concurrent: another GPU item ran during "
+              "most of it. GPU memory: this run's peak allocated / reserved, and the most the GPU slice held (all "
+              "processes: other trainings, the rollout server) at a logged step.", "",
+              "| run | trainable | steps | steps/s | concurrent | data wait | peak alloc / reserved GB | slice GB | wall min |",
               "|---|---|---|---|---|---|---|---|---|"]
     for s in stats:
         params = "-" if s["params"] is None else f"{s['params'] / 1e6:.0f} M"
@@ -114,12 +123,13 @@ def section(lines: list[str]) -> None:
                      "processes in parallel.")
     lines.append("")
     if SCALE == "smoke":
-        projection(lines, stats, evals, spans)
+        projection(lines, stats, evals, spans, setup.get("gpu_slots", 2))
 
 
-def projection(lines: list[str], stats: list[dict], evals: list[dict], spans: dict) -> None:
-    """The pilot's time from the smoke test's speeds. Rough: the smoke test's rollouts mostly fail and so run to
-    the step limit, which makes the rollout estimate an upper bound."""
+def projection(lines: list[str], stats: list[dict], evals: list[dict], spans: dict, gpu_slots: int) -> None:
+    """The pilot's time from the smoke test's speeds, on the same slice with the same number of GPU slots.
+    Rough: the smoke test's rollouts mostly fail and so run to the step limit, which makes the rollout
+    estimate an upper bound."""
     pilot = Recipe()
     if not stats or not evals:
         lines += ["Projection: not enough measurements yet.", ""]
@@ -159,10 +169,10 @@ def projection(lines: list[str], stats: list[dict], evals: list[dict], spans: di
     lines += ["### Projected pilot time (from this smoke test)", "",
               f"- Training: {r_def:.2f} steps/s with all units, {r_units:.2f} with a few (concurrent runs where "
               f"measured); {overhead / 60:.1f} min to load per training; {change_s / 60:.1f} min per change measurement.",
-              f"- GPU items: {gpu_s / 3600:.1f} h of work, about {gpu_s / 3600 / GPU_SLOTS:.1f} h on {GPU_SLOTS} slots; "
+              f"- GPU items: {gpu_s / 3600:.1f} h of work, about {gpu_s / 3600 / gpu_slots:.1f} h on {gpu_slots} GPU slot(s); "
               f"LIBERO-GR00T alone takes {libero_s / 3600:.1f} h (everything from it waits for it).",
               f"- Rollouts: {n_eval_tasks} task evaluations x {pilot.eval_episodes} episodes, {per_task_s / 60:.1f} min "
               f"per task with {workers:.0f} simulator processes, plus {eval_overhead / 60:.1f} min per item to load: "
               f"{eval_s / 3600:.1f} h on one rollout slot (an upper bound).",
-              f"- Rough total: max(GPU, rollouts) ≈ {max(gpu_s / GPU_SLOTS, eval_s) / 3600:.0f} h, plus waiting between "
+              f"- Rough total: max(GPU, rollouts) ≈ {max(gpu_s / gpu_slots, eval_s) / 3600:.0f} h, plus waiting between "
               "stages. PLAN.md section 6 lists what to cut if this is too long.", ""]

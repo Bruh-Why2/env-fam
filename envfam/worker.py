@@ -1,4 +1,4 @@
-"""Runs the pilot's items (envfam/plan.py) inside one Slurm job on the whole card (slurm/pilot.sbatch).
+"""Runs the pilot's items (envfam/plan.py) inside one Slurm job on a GPU slice (slurm/pilot.sbatch).
 
     python -m envfam.worker                 run until every item is done or nothing more can run
     python -m envfam.worker --status        list the items and their state, and exit
@@ -10,6 +10,7 @@ slot. Logs, under RUNS_DIR/_logs/:
     <item>.log        the item's output
     schedule.jsonl    starts and ends of items (the report tells solo from concurrent training speed by it)
     usage.jsonl       the job's memory (RAM) every minute, with the running items
+    workers.jsonl     each worker's start: job, GPU slice (EF_SLICE, slurm/slices.sh), slots, CPUs
 
 A failed item is recorded in RUNS_DIR/_failed/<item>.json and skipped (with everything that needs it) until
 --retry-failed. After a stop signal (Slurm's USR1 before the time limit, or TERM at it) the worker starts no
@@ -208,6 +209,8 @@ def main():
         print_status(plan, running_now())
         return
     acquire()
+    log_event("workers.jsonl", {"slice": os.environ.get("EF_SLICE"), "gpu_slots": SLOTS["gpu"],
+                                "eval_slots": SLOTS["eval"], "cpus": len(os.sched_getaffinity(0))})
     if args.retry_failed:
         for item in plan:
             failed_path(item).unlink(missing_ok=True)

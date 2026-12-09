@@ -128,6 +128,8 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("all items done", out)
         self.assertTrue(all(planmod.is_done(i) for i in planmod.items()))
+        setup = json.loads((RUNS_DIR / "_logs" / "workers.jsonl").read_text().splitlines()[-1])
+        self.assertEqual((setup["gpu_slots"], setup["eval_slots"]), (2, 1))
         events = [json.loads(line) for line in (RUNS_DIR / "_logs" / "schedule.jsonl").read_text().splitlines()]
         ended = {}
         for i, e in enumerate(events):
@@ -238,6 +240,20 @@ class ReportTests(unittest.TestCase):
         self.assertIn("| F | yes | no | yes | yes |", text)
         rows = (out / "change_profiles.csv").read_text().splitlines()
         self.assertEqual(len(rows), 1 + 10 * len(fakes.default_units()))
+
+    def test_projection_uses_the_slices_gpu_slots(self):
+        from envfam import timing
+
+        stats = [{"scope": "default", "steps": 100, "rate": 2.0, "wall": 3.0, "concurrent": False}]
+        evals = [{"key": "eval:x", "ep_s": 40.0, "wall": 80.0, "workers": 6}]
+        hours = {}
+        for slots in (1, 2):
+            lines = []
+            timing.projection(lines, stats, evals, {"eval:x": [(0, 200)]}, slots)
+            text = "\n".join(lines)
+            self.assertIn(f"on {slots} GPU slot(s)", text)
+            hours[slots] = float(text.split("h of work, about ")[1].split(" h")[0])
+        self.assertAlmostEqual(hours[1], 2 * hours[2], delta=0.15)  # printed to 0.1 h
 
 
 if __name__ == "__main__":

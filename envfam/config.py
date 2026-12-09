@@ -107,5 +107,5 @@ RECIPE = SMOKE_RECIPE if SCALE == "smoke" else Recipe()
 
 
 def data_workers() -> int:
-    """DataLoader processes per training (two trainings and a rollout share the job's 24 CPUs)."""
+    """DataLoader processes per training (set per GPU slice in slurm/slices.sh)."""
     return int(os.environ.get("EF_DATA_WORKERS", "4"))

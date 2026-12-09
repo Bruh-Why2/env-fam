@@ -1,6 +1,7 @@
 # env-fam: how much of learning a task is learning the environment?
 
-A pilot of a few days on one RTX PRO 6000 (cluster `gpu_large`, 4g.96gb = the whole card). It checks
+A pilot of a few days on one RTX PRO 6000 (cluster `gpu_large`, 4g.96gb = the whole card; or `gpu_medium`,
+half the card, at about twice the time). It checks
 whether the idea behind the larger environment-familiarisation plan makes sense before anything is built
 on it.
 
@@ -184,13 +185,13 @@ and its rollout results. Stage-2 runs also keep their per-unit change profile. T
    checkpoint and dataset on `/scratch` (no new setup). New parts: multi-task batches with equal task
    shares, the held-out split, trainable scopes (`default`, `units:<list>`), the per-unit change
    measurement, the run plan, and a resumable worker that runs two trainings at once on the card and
-   rollouts on its 24 CPUs.
+   rollouts on its 24 CPUs (on half a card: one training, 12 CPUs).
 2. **CPU checks** on a laptop with a tiny stand-in for GR00T: scopes freeze exactly what they should,
    held-out demos never enter training, the change measurement gives 0 for an unchanged unit and the
    known value for a planted change, unit selection (top-k, swap, random) is deterministic, a killed run
    resumes to the same result.
-3. **Smoke test** (one short `gpu_large` job, about 1 h): 50 steps of each scope, one 5-episode rollout,
-   one change measurement, a kill and resume. It records steps/s (one and two trainings at once), peak GPU
-   memory and RAM, and seconds per episode. Section 6 is then re-sized.
-4. **Pilot:** stages 1-3 in one or two 48 h `gpu_large` jobs, resubmitted until the plan is done.
+3. **Smoke test** (one short job on the pilot's slice, about 2 h on `gpu_large`): 100-step trainings of
+   each scope, 2-episode rollouts, one change measurement, a kill and resume. It records steps/s (one and
+   two trainings at once), peak GPU memory and RAM, and seconds per episode. Section 6 is then re-sized.
+4. **Pilot:** stages 1-3 in 48 h jobs on that slice, each queueing its successor until the plan is done.
 5. **Report** (section 8).

@@ -1,7 +1,7 @@
 # env-fam
 
 Does environment familiarisation make task learning local in GR00T N1.6? A pilot of a few days on one
-RTX PRO 6000 (cluster `gpu_large`). The research plan, the run list and the decision rule are in
+RTX PRO 6000 (cluster `gpu_large`, or `gpu_medium` at about twice the time). The research plan, the run list and the decision rule are in
 [PLAN.md](PLAN.md); this file explains how to run it.
 
 ## Layout
@@ -21,7 +21,8 @@ envfam/
   report.py      CLI: summary.md, CSVs, figures, the section-7 decision
   timing.py      the report's speed and memory section, and the smoke test's projected pilot time
   eval/          serve.py (policy server, GPU) + libero_client.py (simulator, CPU)
-slurm/           env.sh, check.sh (preflight), eval.sh (one rollout item), smoke.sbatch, pilot.sbatch
+slurm/           submit.sh (submit a job on a slice), slices.sh (large / medium: resources and work split),
+                 env.sh, check.sh (preflight), eval.sh (one rollout item), smoke.sbatch, pilot.sbatch
 tests/           CPU checks with a fake GR00T-shaped model (no GR00T, data or GPU needed)
 ```
 
@@ -39,22 +40,35 @@ git clone <this repo> && cd env-fam
 cp slurm/env.local.sh.example slurm/env.local.sh   # then check the two paths in it
 ```
 
-## 1. Smoke test (about 2 hours)
+## GPU slices
+
+Both jobs run on one GPU slice, chosen when submitting (`slurm/slices.sh`):
+
+| slice | partition | GPU | CPUs, RAM | at once | pilot time |
+|---|---|---|---|---|---|
+| `large` (default) | `gpu_large` | 4g.96gb, the whole card | 24, 96 GB | 2 trainings + 1 rollout (12 simulators) | the projection |
+| `medium` | `gpu_medium` | 2g.48gb, half the card | 12, 48 GB | 1 training + 1 rollout (6 simulators) | about twice large's |
+
+The cluster runs one job per partition, so medium never gets more than half a card. Choose medium when
+`gpu_large` is hard to get. `gpu_small` (24 GB) is too small for a training of all units (about 33 GB).
+Run the smoke test on the slice the pilot will use: its numbers and projection are for that slice.
+
+## 1. Smoke test (about 2 hours on large)
 
 ```bash
-sbatch slurm/smoke.sbatch
+bash slurm/submit.sh smoke            # or: bash slurm/submit.sh smoke medium
 ```
 
 The whole pipeline, scaled down (`EF_SCALE=smoke`: 100-step trainings, 2-episode rollouts, check task F
-only), on the same kind of slice as the pilot:
+only), on the slice the pilot will use:
 
 1. preflight: the reused environments and data exist, GR00T is at the pinned commit, flash-attn runs on
    the GPU, both environments import envfam;
 2. base/F trained alone, killed at its first checkpoint, resumed;
-3. every other kind of item once, through the worker, two trainings at once;
+3. every other kind of item once, through the worker, with as many trainings at once as the pilot runs;
 4. `$EF_STORE/smoke_report/summary.md`: measured steps/s (alone and concurrent), GPU memory (each run's
-   peak, and the most the whole card held with two trainings on it), the job's peak RAM, data wait,
-   seconds per rollout episode, and the **projected pilot time**.
+   peak, and the most the slice held with everything on it), the job's peak RAM, data wait, seconds per
+   rollout episode, and the **projected pilot time** on this slice.
 
 Send back `envfam-smoke-<job>.out` and `$EF_STORE/smoke_report/`. The pilot's size (PLAN.md section 6)
 is fixed from them before launch. Smoke runs go to `$EF_STORE/smoke/` and are deleted by the next smoke test.
@@ -62,11 +76,11 @@ is fixed from them before launch. Smoke runs go to `$EF_STORE/smoke/` and are de
 ## 2. The pilot
 
 ```bash
-sbatch slurm/pilot.sbatch
+bash slurm/submit.sh pilot            # or: bash slurm/submit.sh pilot medium
 ```
 
-One 48 h `gpu_large` job. 15 minutes before its time limit it queues its own successor, which carries on
-(trainings resume from their checkpoints; finished items are skipped). When everything is done, the report
+One 48 h job at a time. 15 minutes before its time limit it queues its own successor on the same slice,
+which carries on (trainings resume from their checkpoints; finished items are skipped). When everything is done, the report
 is written to `$EF_STORE/report/`. Never run two pilot jobs at once (the worker refuses).
 
 While it runs:
@@ -84,7 +98,9 @@ follows), blocked (a failed item or the gate), or stopped for the time limit (th
 
 A failed item is recorded in `$EF_RUNS_DIR/_failed/` and skipped (with everything that needs it). Items
 cut off by the end of a job are not failures: the next job resumes them. The next fresh
-`sbatch slurm/pilot.sbatch` retries failures; a successor does not.
+`bash slurm/submit.sh pilot [medium]` retries failures; a successor does not. Moving between slices midway
+is fine: `scancel` the job (and its queued successor), wait until it has ended, and submit on the other
+slice. The new job carries on; a training that was cut off resumes from its last checkpoint.
 
 **If LIBERO-GR00T fails its gate** (mean success on A B D E J below 0.8; `--status` says so), the runs
 that start from it wait. Decide whether to train it longer: raise `libero_steps` in `envfam/config.py`,
