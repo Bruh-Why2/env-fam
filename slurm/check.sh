@@ -11,10 +11,19 @@ nvidia-smi -L || true
 free -g | head -2
 df -h "$EF_STORE" 2>/dev/null || df -h "$(dirname "$EF_STORE")"
 # The job's limits: a failure to allocate memory or start a thread can come from any of these.
-CGROUP="/sys/fs/cgroup$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup)"
+cgroup_limit() {  # the nearest limit in cgroup (v2) file $1, from this shell's cgroup up: Slurm sets it on the job's
+    local dir v
+    dir="/sys/fs/cgroup$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup)"; dir="${dir%/}"
+    while :; do
+        v=$(cat "$dir/$1" 2>/dev/null) && [ -n "$v" ] && [ "$v" != max ] && { echo "$v"; return; }
+        [ "$dir" = /sys/fs/cgroup ] || [ "$dir" = / ] && { echo -; return; }
+        dir=$(dirname "$dir")
+    done
+}
+MEM_MAX=$(cgroup_limit memory.max); [[ "$MEM_MAX" =~ ^[0-9]+$ ]] && MEM_MAX="$(( MEM_MAX / 2**30 )) GB"
 echo "limits: virtual memory $(ulimit -v), data $(ulimit -d), processes+threads $(ulimit -u), open files $(ulimit -n);" \
      "overcommit mode $(cat /proc/sys/vm/overcommit_memory 2>/dev/null || echo -);" \
-     "cgroup memory.max $(cat "$CGROUP/memory.max" 2>/dev/null || echo -), pids.max $(cat "$CGROUP/pids.max" 2>/dev/null || echo -)"
+     "cgroup memory.max $MEM_MAX, pids.max $(cgroup_limit pids.max)"
 echo "env-fam commit $(git -C "$EF_PROJECT_DIR" rev-parse --short HEAD 2>/dev/null)$(git -C "$EF_PROJECT_DIR" diff --quiet 2>/dev/null || echo -dirty)"
 
 [ -x "$MAIN_PY" ] || fail "no GR00T environment at $MAIN_PY (run vla-unlearning's scripts/setup_cluster.sh)"

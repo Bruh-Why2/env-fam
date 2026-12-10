@@ -35,13 +35,21 @@ def schedule() -> dict[str, list[tuple[float, float]]]:
     return spans
 
 
-def peak_job_ram() -> float | None:
+def job_memory_summary() -> str:
+    """One line from the worker's memory samples (envfam.worker.job_memory): the programs' peak RAM, the
+    job's limit, and whether the limit was hit."""
     path = RUNS_DIR / "_logs" / "usage.jsonl"
-    if not path.exists():
-        return None
-    values = [json.loads(line).get("job_ram_gb") for line in path.read_text().splitlines()]
-    values = [v for v in values if v is not None]
-    return max(values) if values else None
+    samples = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    ram = [s["ram_gb"] for s in samples if s.get("ram_gb") is not None]
+    if not ram:
+        return "Job RAM: not measured."
+    limit = next((s["limit_gb"] for s in reversed(samples) if s.get("limit_gb")), None)
+    oom, killed = (max((s.get(k) or 0 for s in samples), default=0) for k in ("oom", "oom_kill"))
+    line = f"Job RAM of the programs (without file cache, sampled every minute): peak {max(ram):.1f} GB"
+    line += f" of the job's {limit:.0f} GB." if limit else "."
+    if oom or killed:
+        line += f" The job reached its limit: {oom} failed allocations, {killed} processes killed (MEMORY lines in the job's output)."
+    return line
 
 
 def _yn(x) -> str:
@@ -114,8 +122,7 @@ def section(lines: list[str]) -> None:
         lines.append(f"| {s['run']} | {params} | {s['steps']} | {s['rate']:.2f} | {_yn(s['concurrent'])} | "
                      f"{s['wait']:.0%} | {s['peak']:.1f} / {s['reserved']:.1f} | "
                      f"{s['device']:.1f} of {s['device_total']:.0f} | {wall} |")
-    ram = peak_job_ram()
-    lines += ["", "Job RAM (sampled every minute): peak " + ("-" if ram is None else f"{ram:.1f} GB") + "."]
+    lines += ["", job_memory_summary()]
     evals = rollout_stats()
     if evals:
         lines.append(f"Rollouts: {len(evals)} task evaluations, mean {statistics.mean(e['ep_s'] for e in evals):.0f} s "

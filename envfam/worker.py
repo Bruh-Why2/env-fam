@@ -9,7 +9,8 @@ rollout items run at once, each in its own subprocess; the next ready item in pl
 slot. Logs, under RUNS_DIR/_logs/:
     <item>.log        the item's output
     schedule.jsonl    starts and ends of items (the report tells solo from concurrent training speed by it)
-    usage.jsonl       the job's memory (RAM) every minute, with the running items
+    usage.jsonl       the job's memory every minute (programs' RAM, file cache, limit, times it was hit:
+                      job_memory), with the running items; a hit is also printed (MEMORY: ...)
     workers.jsonl     each worker's start: job, GPU slice (EF_SLICE, slurm/slices.sh), slots, CPUs
 
 A failed item is recorded in RUNS_DIR/_failed/<item>.json and skipped (with everything that needs it) until
@@ -133,26 +134,66 @@ def log_event(name: str, record: dict) -> None:
         f.write(json.dumps({**record, "time": time.time(), "job": JOB}) + "\n")
 
 
-def job_memory_gb() -> float | None:
-    """RAM used by this job's processes (the Slurm step's cgroup, v2 or v1), or None if it cannot be read."""
+def _cgroup_dirs() -> list[Path]:
+    """This process's memory cgroup directory (v2, or v1's memory hierarchy), then its parents up to the root."""
     try:
         lines = Path("/proc/self/cgroup").read_text().splitlines()
     except OSError:
-        return None
+        return []
     for line in lines:
         hierarchy, controllers, path = line.split(":", 2)
         if hierarchy == "0" and controllers == "":
-            files = [Path("/sys/fs/cgroup") / path.lstrip("/") / "memory.current"]
+            root = Path("/sys/fs/cgroup")
         elif "memory" in controllers.split(","):
-            files = [Path("/sys/fs/cgroup/memory") / path.lstrip("/") / "memory.usage_in_bytes"]
+            root = Path("/sys/fs/cgroup/memory")
         else:
             continue
-        for f in files:
-            try:
-                return int(f.read_text()) / 2**30
-            except (OSError, ValueError):
-                pass
-    return None
+        here = root / path.strip("/")
+        return [here] + [p for p in here.parents if p.is_relative_to(root)]
+    return []
+
+
+def _numbers(path: Path) -> dict[str, int]:
+    """The "name number" lines of a cgroup file (memory.stat, memory.events) as a dict; {} if unreadable."""
+    try:
+        pairs = (line.split() for line in path.read_text().splitlines())
+        return {p[0]: int(p[1]) for p in pairs if len(p) == 2 and p[1].isdigit()}
+    except OSError:
+        return {}
+
+
+def job_memory(dirs: list[Path] | None = None) -> dict:
+    """The job's memory, from its cgroup ({} if unreadable), in GB:
+        ram_gb    what its programs hold: everything but the file cache (shared memory counts)
+        cache_gb  the file cache, which the kernel drops when programs need the room
+        limit_gb  the job's limit (on the job's or the step's cgroup, above this process's own)
+        oom       times an allocation reached the limit and was about to fail (v2 only)
+        oom_kill  processes the kernel killed for the limit
+    Slurm's MaxRSS (sacct) and memory.current include the cache, so they sit at the limit as soon as the job
+    has read and written a few big files: only ram_gb and the two counts tell whether programs ran out.
+    dirs: the cgroup directories, nearest first (default: this process's, _cgroup_dirs)."""
+    dirs = _cgroup_dirs() if dirs is None else dirs
+    if not dirs:
+        return {}
+    v2 = (dirs[0] / "memory.current").exists()
+    try:
+        used = int((dirs[0] / ("memory.current" if v2 else "memory.usage_in_bytes")).read_text())
+    except (OSError, ValueError):
+        return {}
+    stat = _numbers(dirs[0] / "memory.stat")
+    cache = stat.get("file", 0) - stat.get("shmem", 0) if v2 else stat.get("total_cache", 0) - stat.get("total_shmem", 0)
+    out = {"ram_gb": round((used - cache) / 2**30, 2), "cache_gb": round(cache / 2**30, 2)}
+    for d in dirs:
+        try:
+            limit = int((d / ("memory.max" if v2 else "memory.limit_in_bytes")).read_text())
+        except (OSError, ValueError):  # unreadable, or "max": no limit at this level
+            continue
+        if limit >= 2**60:  # v1's "no limit"
+            continue
+        events = _numbers(d / ("memory.events" if v2 else "memory.oom_control"))
+        out.update(limit_gb=round(limit / 2**30, 2), oom=events.get("oom"), oom_kill=events.get("oom_kill"))
+        break
+    return out
 
 
 def launch(item: dict) -> subprocess.Popen:
@@ -225,15 +266,22 @@ def main():
     signal.signal(signal.SIGTERM, stop)
 
     running: dict[str, tuple[dict, subprocess.Popen, float]] = {}
-    last_usage = 0.0
+    last_usage, limit_hits = 0.0, (0, 0)
     while True:
         for k, (item, proc, started) in list(running.items()):
             if proc.poll() is not None:
                 finish(item, proc, started, bool(stopping))
                 del running[k]
         if time.time() - last_usage >= USAGE_EVERY:
-            log_event("usage.jsonl", {"job_ram_gb": job_memory_gb(), "running": sorted(running)})
+            memory = job_memory()
+            log_event("usage.jsonl", {**memory, "running": sorted(running)})
             last_usage = time.time()
+            hits = (memory.get("oom") or 0, memory.get("oom_kill") or 0)
+            if hits[0] > limit_hits[0] or hits[1] > limit_hits[1]:
+                print(f"[{time.strftime('%H:%M:%S')}] MEMORY: the job reached its {memory.get('limit_gb')} GB limit "
+                      f"(so far: {hits[0]} failed allocations, {hits[1]} processes killed); programs hold "
+                      f"{memory.get('ram_gb')} GB now; running: {', '.join(sorted(running)) or 'nothing'}", flush=True)
+                limit_hits = hits
         if stopping:
             if not running:
                 left = sum(not is_done(item) for item in plan)

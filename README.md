@@ -93,8 +93,11 @@ $MAIN_PY -m envfam.report --out /tmp/r    # the report so far
 ```
 
 `$EF_RUNS_DIR/_logs/` also holds `schedule.jsonl` (when each item started and ended) and `usage.jsonl`
-(the job's RAM every minute). The job's log ends with what the worker's exit means: done (the report
-follows), blocked (a failed item or the gate), or stopped for the time limit (the successor carries on).
+(every minute: the RAM the job's programs hold, the file cache, the job's limit, and how often the limit was
+hit). Reaching the limit is also printed in the job's log as a `MEMORY:` line. sacct's MaxRSS is no guide
+here: on this cluster it includes the file cache, so it sits at the job's limit once a few weight files
+have been written. The job's log ends with what the worker's exit means: done (the report follows), blocked
+(a failed item or the gate), or stopped for the time limit (the successor carries on).
 
 A failed item is recorded in `$EF_RUNS_DIR/_failed/` and skipped (with everything that needs it). Items
 cut off by the end of a job are not failures: the next job resumes them. The next fresh

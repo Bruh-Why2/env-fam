@@ -216,6 +216,33 @@ class WorkerTests(unittest.TestCase):
         with patch.object(worker, "_alive", lambda job: False):
             self.assertEqual(worker.running_now(), set())
 
+    def test_job_memory_reads_programs_ram_without_file_cache(self):
+        # Slurm's layout: the limit on the job's cgroup, none ("max") on the step's, usage on the task's.
+        job = fakes.TMP / "cgroup" / "job_1"
+        task = job / "step_batch" / "task_0"
+        task.mkdir(parents=True, exist_ok=True)
+        gb = 2**30
+        (job / "memory.max").write_text(f"{48 * gb}\n")
+        (job / "memory.events").write_text("low 0\nhigh 0\nmax 812\noom 3\noom_kill 1\n")
+        (job / "step_batch" / "memory.max").write_text("max\n")
+        (task / "memory.max").write_text("max\n")
+        (task / "memory.current").write_text(f"{47 * gb}\n")  # what sacct's MaxRSS shows
+        (task / "memory.stat").write_text(f"anon {20 * gb}\nfile {27 * gb}\nkernel 0\nshmem {2 * gb}\n")
+        memory = worker.job_memory([task, task.parent, job, job.parent])
+        self.assertEqual(memory, {"ram_gb": 22.0, "cache_gb": 25.0, "limit_gb": 48.0, "oom": 3, "oom_kill": 1})
+        self.assertEqual(worker.job_memory([]), {})
+
+    def test_reaching_the_memory_limit_is_printed(self):
+        fakes.clear_runs()
+        memory = {"ram_gb": 47.5, "cache_gb": 0.4, "limit_gb": 48.0, "oom": 2, "oom_kill": 1}
+        with patch.object(worker, "job_memory", lambda: memory):
+            code, out = run_worker()
+        self.assertEqual(code, 0, out)
+        self.assertIn("MEMORY: the job reached its 48.0 GB limit (so far: 2 failed allocations, 1 processes killed)", out)
+        self.assertEqual(out.count("MEMORY:"), 1)  # once per new hit, not every sample
+        sample = json.loads((RUNS_DIR / "_logs" / "usage.jsonl").read_text().splitlines()[0])
+        self.assertEqual(sample["oom_kill"], 1)
+
     def test_second_worker_refused_while_first_lives(self):
         fakes.clear_runs()
         (RUNS_DIR / "_worker.json").write_text(json.dumps({"job": "424242"}))
@@ -258,6 +285,22 @@ class ReportTests(unittest.TestCase):
         lines = []
         report.section_decision(lines, verdicts)
         self.assertIn("**Supported**", "\n".join(lines))
+
+    def test_memory_summary(self):
+        from envfam import timing
+
+        fakes.clear_runs()
+        self.assertEqual(timing.job_memory_summary(), "Job RAM: not measured.")
+        (RUNS_DIR / "_logs").mkdir()
+        path = RUNS_DIR / "_logs" / "usage.jsonl"
+        path.write_text("".join(json.dumps({"ram_gb": r, "limit_gb": 48.0, "oom": 0, "oom_kill": 0, "running": []}) + "\n"
+                                for r in (12.0, 31.5, 20.0)))
+        self.assertEqual(timing.job_memory_summary(), "Job RAM of the programs (without file cache, sampled every "
+                                                      "minute): peak 31.5 GB of the job's 48 GB.")
+        with open(path, "a") as f:
+            f.write(json.dumps({"ram_gb": 47.9, "limit_gb": 48.0, "oom": 4, "oom_kill": 2, "running": []}) + "\n")
+        self.assertIn("peak 47.9 GB of the job's 48 GB. The job reached its limit: 4 failed allocations, 2 processes "
+                      "killed", timing.job_memory_summary())
 
     def test_projection_uses_the_slices_gpu_slots(self):
         from envfam import timing

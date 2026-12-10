@@ -14,6 +14,8 @@ so it matches how the training data was converted.
 """
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 import json
 from multiprocessing import get_context
 import os
@@ -168,8 +170,15 @@ def main():
     jobs = [(t, i, args.port, i < args.videos, str(out / "videos")) for t in todo for i in range(args.episodes)]
     results = {t: [] for t in todo}
     start = time.time()
-    with get_context("spawn").Pool(args.workers) as pool:
-        for r in pool.imap_unordered(run_episode, jobs):
+    # A simulator process that dies mid-episode (a crash, or the kernel killing it for memory) ends the rollout
+    # with an error here; multiprocessing.Pool would wait for that episode forever, until the job's time limit.
+    with ProcessPoolExecutor(args.workers, mp_context=get_context("spawn")) as pool:
+        for future in as_completed([pool.submit(run_episode, job) for job in jobs]):
+            try:
+                r = future.result()
+            except BrokenProcessPool:
+                raise SystemExit("a simulator process died (crashed, or killed for memory: see the MEMORY lines in "
+                                 "the job's output); the tasks finished so far are kept") from None
             done = results[r["task"]]
             done.append(r)
             print(f"{r['task']} init {r['init_index']:2d}: {'success' if r['success'] else 'fail'} "
