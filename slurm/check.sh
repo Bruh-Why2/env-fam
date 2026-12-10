@@ -10,6 +10,11 @@ echo "host $(hostname)  job ${SLURM_JOB_ID:-none}  cpus $EF_CPUS  runs $EF_RUNS_
 nvidia-smi -L || true
 free -g | head -2
 df -h "$EF_STORE" 2>/dev/null || df -h "$(dirname "$EF_STORE")"
+# The job's limits: a failure to allocate memory or start a thread can come from any of these.
+CGROUP="/sys/fs/cgroup$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup)"
+echo "limits: virtual memory $(ulimit -v), data $(ulimit -d), processes+threads $(ulimit -u), open files $(ulimit -n);" \
+     "overcommit mode $(cat /proc/sys/vm/overcommit_memory 2>/dev/null || echo -);" \
+     "cgroup memory.max $(cat "$CGROUP/memory.max" 2>/dev/null || echo -), pids.max $(cat "$CGROUP/pids.max" 2>/dev/null || echo -)"
 echo "env-fam commit $(git -C "$EF_PROJECT_DIR" rev-parse --short HEAD 2>/dev/null)$(git -C "$EF_PROJECT_DIR" diff --quiet 2>/dev/null || echo -dirty)"
 
 [ -x "$MAIN_PY" ] || fail "no GR00T environment at $MAIN_PY (run vla-unlearning's scripts/setup_cluster.sh)"

@@ -39,12 +39,29 @@ def _step_randomness(processor, seed: int, step: int):
 
 def _frames_pyav(video_path: str, indices, video_backend=None, video_backend_kwargs=None) -> np.ndarray:
     """Frames `indices` of a video as RGB uint8 (N, H, W, 3), decoded with PyAV (bundles an AV1 decoder).
-    Same signature as GR00T's get_frames_by_indices, which it replaces."""
+    Same signature as GR00T's get_frames_by_indices, which it replaces.
+
+    One decoder thread: by default the AV1 decoder (dav1d) starts a thread pool per video, one thread per CPU
+    of the job, with buffers for each; in a job already running other items, opening it failed with "Cannot
+    allocate memory: avcodec_open2(libdav1d)" (dav1d reports a failed thread start that way too). AV1 decoding
+    is exact, so the frames do not depend on the thread count, and these small videos decode fast on one."""
     import av
 
     with av.open(video_path) as container:
-        frames = np.stack([frame.to_ndarray(format="rgb24") for frame in container.decode(video=0)])
+        stream = container.streams.video[0]
+        stream.codec_context.thread_count = 1
+        frames = np.stack([frame.to_ndarray(format="rgb24") for frame in container.decode(stream)])
     return frames[np.asarray(indices)]
+
+
+def process_memory() -> str:
+    """This process's resident memory, peak resident memory and virtual size, for logs."""
+    try:
+        fields = dict(line.split(":", 1) for line in open("/proc/self/status") if line.startswith(("VmRSS", "VmHWM", "VmSize")))
+    except OSError:
+        return "memory unknown"
+    gb = {k: int(v.split()[0]) / 2**20 for k, v in fields.items()}  # kB -> GB
+    return f"RAM {gb.get('VmRSS', 0):.1f} GB (peak {gb.get('VmHWM', 0):.1f}), virtual {gb.get('VmSize', 0):.1f} GB"
 
 
 def episode_loader(modality_configs: dict):
@@ -98,7 +115,7 @@ def load_demos(modality_configs: dict, letters) -> dict[str, TaskDemos]:
         if not positions:
             raise ValueError(f"no demos of task {letter} ({instruction(letter)!r}) in {GOAL_DATASET}")
         demos[letter] = TaskDemos(letter, [loader[i] for i in positions], action_horizon)
-        print(f"loaded {demos[letter]}", flush=True)
+        print(f"loaded {demos[letter]}; process {process_memory()}", flush=True)
     return demos
 
 
