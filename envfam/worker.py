@@ -9,8 +9,9 @@ rollout items run at once, each in its own subprocess; the next ready item in pl
 slot. Logs, under RUNS_DIR/_logs/:
     <item>.log        the item's output
     schedule.jsonl    starts and ends of items (the report tells solo from concurrent training speed by it)
-    usage.jsonl       the job's memory every minute (programs' RAM, file cache, limit, times it was hit:
-                      job_memory), with the running items; a hit is also printed (MEMORY: ...)
+    usage.jsonl       every minute: the job's memory (programs' RAM, file cache, limit, times it was hit:
+                      job_memory; a hit is also printed, MEMORY: ...), the user's threads and their limit
+                      (user_threads), and the running items
     workers.jsonl     each worker's start: job, GPU slice (EF_SLICE, slurm/slices.sh), slots, CPUs
 
 A failed item is recorded in RUNS_DIR/_failed/<item>.json and skipped (with everything that needs it) until
@@ -27,6 +28,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import resource
 import signal
 import socket
 import subprocess
@@ -196,6 +198,20 @@ def job_memory(dirs: list[Path] | None = None) -> dict:
     return out
 
 
+def user_threads() -> dict:
+    """Threads of this user on this node, and the limit on them ("ulimit -u", which counts every one)."""
+    uid, count = os.getuid(), 0
+    for pid in os.listdir("/proc"):
+        if pid.isdigit():
+            try:
+                if os.stat(f"/proc/{pid}").st_uid == uid:
+                    count += len(os.listdir(f"/proc/{pid}/task"))
+            except OSError:  # ended meanwhile
+                pass
+    limit = resource.getrlimit(resource.RLIMIT_NPROC)[0]
+    return {"threads": count, "thread_limit": None if limit == resource.RLIM_INFINITY else limit}
+
+
 def launch(item: dict) -> subprocess.Popen:
     log = LOGS / f"{file_name(item)}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -274,7 +290,7 @@ def main():
                 del running[k]
         if time.time() - last_usage >= USAGE_EVERY:
             memory = job_memory()
-            log_event("usage.jsonl", {**memory, "running": sorted(running)})
+            log_event("usage.jsonl", {**memory, **user_threads(), "running": sorted(running)})
             last_usage = time.time()
             hits = (memory.get("oom") or 0, memory.get("oom_kill") or 0)
             if hits[0] > limit_hits[0] or hits[1] > limit_hits[1]:

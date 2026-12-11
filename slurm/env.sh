@@ -50,6 +50,13 @@ else
     unset __EGL_VENDOR_LIBRARY_FILENAMES
 fi
 
+# Slurm copies the submitting shell's soft limits into the job, and the login node allows only 200 processes per
+# user ("ulimit -u"). That limit counts every thread of the user on the node, and a job here runs hundreds:
+# trainings with their DataLoader workers, the policy server, and simulators whose software renderer starts a
+# thread per CPU. Past it no thread starts: "Cannot allocate memory: avcodec_open2(libdav1d)" in job 22472.
+# Raise it to the node's hard limit; slurm/check.sh fails if that is still too low.
+ulimit -S -u "$(ulimit -H -u)" 2>/dev/null || true
+
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"   # simulator workers: one thread each
 export TOKENIZERS_PARALLELISM=false              # the tokenizer runs in DataLoader workers

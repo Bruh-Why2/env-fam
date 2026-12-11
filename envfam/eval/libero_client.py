@@ -14,7 +14,7 @@ so it matches how the training data was converted.
 """
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 import json
 from multiprocessing import get_context
@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import sys
 import time
+import traceback
 
 os.environ.setdefault("MUJOCO_GL", "egl")
 os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
@@ -33,6 +34,22 @@ from envfam.config import RECIPE, TASKS, instruction  # noqa: E402
 
 LIBERO_NOOP = [0.0] * 6 + [-1.0]  # raw LIBERO action: no motion, gripper open
 RENDER_RETRIES = 4
+# Time limits, so that a rollout fails instead of hanging until the job's end (GR00T's PolicyClient waits for a
+# reply forever: its timeout_ms is never applied to the socket).
+SERVER_START_S = 20 * 60   # the policy server loading the model (1-3 minutes normally)
+REPLY_S = 5 * 60           # one action (well under a second, a few seconds with every simulator queued)
+EPISODE_GAP_S = 30 * 60    # no episode finished at all for this long: something is stuck
+
+
+def connect(port: int, timeout_s: float):
+    """A GR00T PolicyClient whose requests fail (zmq.Again) after timeout_s instead of waiting forever."""
+    import zmq
+    from gr00t.policy.server_client import PolicyClient
+
+    client = PolicyClient(host="127.0.0.1", port=port)
+    client.socket.setsockopt(zmq.RCVTIMEO, int(timeout_s * 1000))
+    client.socket.setsockopt(zmq.LINGER, 0)
+    return client
 
 
 def make_env(letter: str):
@@ -91,10 +108,8 @@ def env_for(letter: str):
 
 def run_episode(job: tuple) -> dict:
     letter, init_index, port, record, video_dir = job
-    from gr00t.policy.server_client import PolicyClient
-
     if "client" not in _worker:
-        _worker["client"] = PolicyClient(host="127.0.0.1", port=port)
+        _worker["client"] = connect(port, REPLY_S)
     client = _worker["client"]
     env, init_states = env_for(letter)
     start = time.time()
@@ -163,22 +178,28 @@ def main():
     if not todo:
         print(f"all tasks already evaluated in {out}")
         return
-    from gr00t.policy.server_client import PolicyClient
-
-    PolicyClient(host="127.0.0.1", port=args.port).ping()  # waits until the server has loaded the model
+    if not connect(args.port, SERVER_START_S).ping():  # waits until the server has loaded the model
+        raise SystemExit(f"the policy server did not answer within {SERVER_START_S // 60} minutes")
 
     jobs = [(t, i, args.port, i < args.videos, str(out / "videos")) for t in todo for i in range(args.episodes)]
     results = {t: [] for t in todo}
     start = time.time()
     # A simulator process that dies mid-episode (a crash, or the kernel killing it for memory) ends the rollout
     # with an error here; multiprocessing.Pool would wait for that episode forever, until the job's time limit.
-    with ProcessPoolExecutor(args.workers, mp_context=get_context("spawn")) as pool:
-        for future in as_completed([pool.submit(run_episode, job) for job in jobs]):
+    pool = ProcessPoolExecutor(args.workers, mp_context=get_context("spawn"))
+    pending = {pool.submit(run_episode, job) for job in jobs}
+    while pending:
+        finished, pending = wait(pending, timeout=EPISODE_GAP_S, return_when=FIRST_COMPLETED)
+        if not finished:
+            stop(pool, f"no episode finished for {EPISODE_GAP_S // 60} minutes: a simulator or the policy server is stuck")
+        for future in finished:
             try:
                 r = future.result()
             except BrokenProcessPool:
-                raise SystemExit("a simulator process died (crashed, or killed for memory: see the MEMORY lines in "
-                                 "the job's output); the tasks finished so far are kept") from None
+                stop(pool, "a simulator process died (crashed, or killed for memory: see the MEMORY lines in the job's output)")
+            except Exception:
+                traceback.print_exc()
+                stop(pool, "an episode failed with the error above")
             done = results[r["task"]]
             done.append(r)
             print(f"{r['task']} init {r['init_index']:2d}: {'success' if r['success'] else 'fail'} "
@@ -194,6 +215,16 @@ def main():
                 tmp.write_text(json.dumps(summary, indent=2) + "\n")
                 tmp.replace(out / f"{r['task']}.json")
                 print(f"== {r['task']}: SR {n_ok / len(done):.2%}", flush=True)
+    pool.shutdown()
+
+
+def stop(pool: ProcessPoolExecutor, why: str) -> None:
+    """End the rollout now: kill the simulator processes (a stuck one would block a normal shutdown) and exit
+    with an error. The tasks finished so far are kept."""
+    print(f"rollout stopped: {why}; the tasks finished so far are kept", file=sys.stderr, flush=True)
+    for process in (getattr(pool, "_processes", None) or {}).values():
+        process.kill()
+    os._exit(1)
 
 
 if __name__ == "__main__":

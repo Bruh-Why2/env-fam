@@ -49,6 +49,10 @@ def job_memory_summary() -> str:
     line += f" of the job's {limit:.0f} GB." if limit else "."
     if oom or killed:
         line += f" The job reached its limit: {oom} failed allocations, {killed} processes killed (MEMORY lines in the job's output)."
+    threads = [s["threads"] for s in samples if s.get("threads") is not None]
+    if threads:
+        limit = next((s["thread_limit"] for s in reversed(samples) if "thread_limit" in s), None)
+        line += f" Threads of the user on the node: peak {max(threads)} (limit {limit or 'none'})."
     return line
 
 

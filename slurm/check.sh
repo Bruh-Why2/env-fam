@@ -5,6 +5,7 @@
 set -euo pipefail
 source "${EF_PROJECT_DIR:?export EF_PROJECT_DIR}/slurm/env.sh"
 fail() { echo "CHECK FAILED: $1" >&2; exit 1; }
+MIN_THREADS=2000   # a large-slice job peaks at several hundred; the usage log's "threads" shows the real count
 
 echo "host $(hostname)  job ${SLURM_JOB_ID:-none}  cpus $EF_CPUS  runs $EF_RUNS_DIR  scale ${EF_SCALE:-pilot}"
 nvidia-smi -L || true
@@ -21,9 +22,13 @@ cgroup_limit() {  # the nearest limit in cgroup (v2) file $1, from this shell's 
     done
 }
 MEM_MAX=$(cgroup_limit memory.max); [[ "$MEM_MAX" =~ ^[0-9]+$ ]] && MEM_MAX="$(( MEM_MAX / 2**30 )) GB"
-echo "limits: virtual memory $(ulimit -v), data $(ulimit -d), processes+threads $(ulimit -u), open files $(ulimit -n);" \
+echo "limits: virtual memory $(ulimit -v), data $(ulimit -d), processes+threads $(ulimit -u) (hard $(ulimit -H -u)), open files $(ulimit -n);" \
      "overcommit mode $(cat /proc/sys/vm/overcommit_memory 2>/dev/null || echo -);" \
      "cgroup memory.max $MEM_MAX, pids.max $(cgroup_limit pids.max)"
+# Every thread of this user on the node counts against "ulimit -u" (slurm/env.sh raises it as far as it goes).
+NPROC=$(ulimit -u)
+[ "$NPROC" = unlimited ] || [ "$NPROC" -ge "$MIN_THREADS" ] || fail "the job may run only $NPROC processes+threads per \
+user (ulimit -u; hard limit $(ulimit -H -u)); it needs over $MIN_THREADS. Ask the admins to raise it for jobs"
 echo "env-fam commit $(git -C "$EF_PROJECT_DIR" rev-parse --short HEAD 2>/dev/null)$(git -C "$EF_PROJECT_DIR" diff --quiet 2>/dev/null || echo -dirty)"
 
 [ -x "$MAIN_PY" ] || fail "no GR00T environment at $MAIN_PY (run vla-unlearning's scripts/setup_cluster.sh)"
