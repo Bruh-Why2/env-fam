@@ -50,11 +50,16 @@ else
     [ "$EF_RENDER" = mesa ] && echo "warning: no $MESA_EGL on $(hostname): rendering falls back to the GPU driver" >&2
     unset __EGL_VENDOR_LIBRARY_FILENAMES
 fi
-# The EGL device the simulators render on (robosuite reads MUJOCO_EGL_DEVICE_ID): Mesa's software device is 0;
-# with EF_RENDER=gpu, this job's GPU.
-GPU_ID="${CUDA_VISIBLE_DEVICES:-}"; GPU_ID="${GPU_ID%%,*}"
-if [ "$EF_RENDER" = gpu ] && [[ "$GPU_ID" =~ ^[0-9]+$ ]]; then EF_RENDER_DEVICE="$GPU_ID"; else EF_RENDER_DEVICE=0; fi
-export EF_RENDER_DEVICE
+# render_device prints the EGL device the simulators render on (robosuite reads MUJOCO_EGL_DEVICE_ID). With
+# EF_RENDER=gpu: this job's GPU. With Mesa: its software device, looked up, since its number depends on the node:
+# Mesa lists the node's GPUs first (gpu01: devices 0-7, "Permission denied") and itself after them (8).
+render_device() {
+    local gpu="${CUDA_VISIBLE_DEVICES:-}"; gpu="${gpu%%,*}"
+    if [ "$EF_RENDER" = gpu ] && [[ "$gpu" =~ ^[0-9]+$ ]]; then echo "$gpu"; return; fi
+    local found
+    found=$(CUDA_VISIBLE_DEVICES="" "$SIM_PY" "$EF_PROJECT_DIR/envfam/eval/render_check.py" --find 2>/dev/null | tail -n 1)
+    [[ "$found" =~ ^[0-9]+$ ]] && echo "$found"
+}
 
 # Slurm copies the submitting shell's soft limits into the job, and the login node allows only 200 processes per
 # user ("ulimit -u"). That limit counts every thread of the user on the node, and a job here runs hundreds:

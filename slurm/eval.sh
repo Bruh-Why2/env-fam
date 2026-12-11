@@ -11,6 +11,7 @@ RUN="$1"; WEIGHTS="$2"; TASKS="$3"; VIDEOS="${4:-0}"
 OUT="$EF_RUNS_DIR/$RUN/eval/$WEIGHTS"
 PORT=$("$MAIN_PY" -c "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1])")
 WORKERS="${EF_EVAL_WORKERS:-$(( EF_CPUS > 2 ? EF_CPUS - 1 : 1 ))}"
+EF_RENDER_DEVICE=$(render_device) || { echo "no EGL device opens for rendering: run slurm/check.sh" >&2; exit 1; }
 echo "host $(hostname)  job ${SLURM_JOB_ID:-none}  run $RUN  weights $WEIGHTS  tasks $TASKS  port $PORT  workers $WORKERS  render $EF_RENDER:$EF_RENDER_DEVICE"
 
 "$MAIN_PY" -m envfam.eval.serve --run "$RUN" --weights "$WEIGHTS" --port "$PORT" &

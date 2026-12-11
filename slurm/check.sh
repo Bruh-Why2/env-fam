@@ -66,6 +66,8 @@ PY
 "$SIM_PY" -c "import envfam.config, gr00t.eval.sim.LIBERO.libero_env, gr00t.policy.server_client; print('sim env imports envfam and the GR00T client ok')" ||
     fail "the simulator environment cannot import envfam or GR00T's LIBERO client"
 # Rendering, as slurm/eval.sh starts the simulators: a LIBERO env opens an offscreen OpenGL context on reset.
-CUDA_VISIBLE_DEVICES="" MUJOCO_EGL_DEVICE_ID="$EF_RENDER_DEVICE" "$SIM_PY" "$EF_PROJECT_DIR/envfam/eval/render_check.py" ||
-    fail "the simulators cannot render (EF_RENDER=$EF_RENDER, EGL device $EF_RENDER_DEVICE): see the device list above"
+# (Mesa's "libEGL warning" lines are its attempts on the node's GPUs, which it may not open.)
+RENDER_DEVICE=$(render_device) || RENDER_DEVICE=none
+CUDA_VISIBLE_DEVICES="" MUJOCO_EGL_DEVICE_ID="$RENDER_DEVICE" "$SIM_PY" "$EF_PROJECT_DIR/envfam/eval/render_check.py" ||
+    fail "the simulators cannot render (EF_RENDER=$EF_RENDER, EGL device $RENDER_DEVICE): see the device list above"
 echo "checks passed"
