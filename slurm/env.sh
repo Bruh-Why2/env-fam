@@ -47,8 +47,14 @@ MESA_EGL=/usr/share/glvnd/egl_vendor.d/50_mesa.json
 if [ "$EF_RENDER" = mesa ] && [ -f "$MESA_EGL" ]; then
     export __EGL_VENDOR_LIBRARY_FILENAMES="$MESA_EGL"
 else
+    [ "$EF_RENDER" = mesa ] && echo "warning: no $MESA_EGL on $(hostname): rendering falls back to the GPU driver" >&2
     unset __EGL_VENDOR_LIBRARY_FILENAMES
 fi
+# The EGL device the simulators render on (robosuite reads MUJOCO_EGL_DEVICE_ID): Mesa's software device is 0;
+# with EF_RENDER=gpu, this job's GPU.
+GPU_ID="${CUDA_VISIBLE_DEVICES:-}"; GPU_ID="${GPU_ID%%,*}"
+if [ "$EF_RENDER" = gpu ] && [[ "$GPU_ID" =~ ^[0-9]+$ ]]; then EF_RENDER_DEVICE="$GPU_ID"; else EF_RENDER_DEVICE=0; fi
+export EF_RENDER_DEVICE
 
 # Slurm copies the submitting shell's soft limits into the job, and the login node allows only 200 processes per
 # user ("ulimit -u"). That limit counts every thread of the user on the node, and a job here runs hundreds:

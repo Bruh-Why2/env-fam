@@ -11,14 +11,11 @@ RUN="$1"; WEIGHTS="$2"; TASKS="$3"; VIDEOS="${4:-0}"
 OUT="$EF_RUNS_DIR/$RUN/eval/$WEIGHTS"
 PORT=$("$MAIN_PY" -c "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1])")
 WORKERS="${EF_EVAL_WORKERS:-$(( EF_CPUS > 2 ? EF_CPUS - 1 : 1 ))}"
-# Mesa has one EGL device (0); with EF_RENDER=gpu, render on this job's GPU.
-GPU_ID="${CUDA_VISIBLE_DEVICES:-}"; GPU_ID="${GPU_ID%%,*}"
-if [ "$EF_RENDER" = gpu ] && [[ "$GPU_ID" =~ ^[0-9]+$ ]]; then RENDER_DEVICE="$GPU_ID"; else RENDER_DEVICE=0; fi
-echo "host $(hostname)  job ${SLURM_JOB_ID:-none}  run $RUN  weights $WEIGHTS  tasks $TASKS  port $PORT  workers $WORKERS  render $EF_RENDER:$RENDER_DEVICE"
+echo "host $(hostname)  job ${SLURM_JOB_ID:-none}  run $RUN  weights $WEIGHTS  tasks $TASKS  port $PORT  workers $WORKERS  render $EF_RENDER:$EF_RENDER_DEVICE"
 
 "$MAIN_PY" -m envfam.eval.serve --run "$RUN" --weights "$WEIGHTS" --port "$PORT" &
 SERVER=$!
-CUDA_VISIBLE_DEVICES="" MUJOCO_EGL_DEVICE_ID="$RENDER_DEVICE" "$SIM_PY" "$EF_PROJECT_DIR/envfam/eval/libero_client.py" \
+CUDA_VISIBLE_DEVICES="" MUJOCO_EGL_DEVICE_ID="$EF_RENDER_DEVICE" "$SIM_PY" "$EF_PROJECT_DIR/envfam/eval/libero_client.py" \
     --port "$PORT" --out "$OUT" --tasks "$TASKS" --workers "$WORKERS" --videos "$VIDEOS" &
 CLIENT=$!
 

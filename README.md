@@ -20,7 +20,7 @@ envfam/
   worker.py      CLI: runs the items inside one job (2 GPU items + 1 rollout at once)
   report.py      CLI: summary.md, CSVs, figures, the section-7 decision
   timing.py      the report's speed and memory section, and the smoke test's projected pilot time
-  eval/          serve.py (policy server, GPU) + libero_client.py (simulator, CPU)
+  eval/          serve.py (policy server, GPU) + libero_client.py (simulator, CPU); render_check.py (preflight)
 slurm/           submit.sh (submit a job on a slice), slices.sh (large / medium: resources and work split),
                  env.sh, check.sh (preflight), eval.sh (one rollout item), smoke.sbatch, pilot.sbatch
 tests/           CPU checks with a fake GR00T-shaped model (no GR00T, data or GPU needed)
