@@ -20,6 +20,7 @@ from envfam.runs import Run, eval_result
 from envfam.units import ranking
 
 NOISE = 0.1  # "clearly different" success rates: about the 95% half-width at 50 episodes
+LEARNED = 0.5  # a start learned a task if its all-units run reaches this success (PLAN.md section 7)
 
 
 # --- Reading results ------------------------------------------------------------------------------------
@@ -201,6 +202,8 @@ def _task_verdict(t: str) -> dict:
         v["complete"] = False
         return v
     v["complete"] = True
+    # A task that all 36 units did not learn says nothing about 2 units: 0.00 is "within 0.1" of 0.00.
+    v["learned"] = min(v["L_all"], v["B_all"]) >= LEARNED
     v["libero_ok"] = v["L2"] >= v["L_all"] - NOISE
     v["base_ok"] = v["B2"] >= v["B_all"] - NOISE
     v["random_below"] = v["R2"] < v["L2"] - NOISE
@@ -212,12 +215,16 @@ def section_decision(lines: list[str], verdicts: list[dict]) -> None:
     lines += ["## 6. Decision (PLAN.md section 7)", "",
               f"Per task: LIBERO-GR00T at top {RECIPE.control_k} within {NOISE} of its all-units success; base at "
               f"top {RECIPE.control_k} more than {NOISE} below its own; random more than {NOISE} below "
-              f"LIBERO-GR00T's top {RECIPE.control_k}; fewer units hold 80% of the change from LIBERO-GR00T.", "",
+              f"LIBERO-GR00T's top {RECIPE.control_k}; fewer units hold 80% of the change from LIBERO-GR00T. A task is "
+              f"judged only if both starts learned it with all units (success >= {LEARNED}).", "",
               "| task | LIBERO top-k works | base top-k works | random clearly worse | more concentrated |",
               "|---|---|---|---|---|"]
     yn = {True: "yes", False: "no", None: "-"}
     for v in verdicts:
-        if v["complete"]:
+        if v["complete"] and not v["learned"]:
+            lines.append(f"| {v['task']} | not judged: all-units success {v['B_all']:.2f} from base, "
+                         f"{v['L_all']:.2f} from LIBERO-GR00T | | | |")
+        elif v["complete"]:
             lines.append(f"| {v['task']} | {yn[v['libero_ok']]} | {yn[v['base_ok']]} | {yn[v['random_below']]} | "
                          f"{yn[v['concentrated']]} |")
         else:
@@ -228,9 +235,14 @@ def section_decision(lines: list[str], verdicts: list[dict]) -> None:
     if len(done) < len(verdicts):
         lines += [f"Not decided: {len(verdicts) - len(done)} task(s) incomplete.", ""]
         return
+    judged = [v for v in done if v["learned"]]
+    if len(judged) < need:
+        lines += [f"**Not decided**: both starts learned only {len(judged)} of {len(done)} task(s) with all units, and "
+                  f"the decision needs {need}. Next: train the all-units runs longer before reading the budgets.", ""]
+        return
 
     def count(pred):
-        return sum(bool(pred(v)) for v in done)
+        return sum(bool(pred(v)) for v in judged)
 
     # Every condition must hold on the same task, on at least `need` tasks (PLAN.md section 7).
     if count(lambda v: v["libero_ok"] and not v["base_ok"] and v["random_below"] and v["concentrated"]) >= need:

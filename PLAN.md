@@ -163,6 +163,10 @@ rollouts (the held-out loss curves remain), stage 2 for C and H, the top-8 budge
 | Both fail at top 2 | the budget may be too small, or the learning rate too low for 2 units | rerun the top-2 runs at 3× the learning rate; read top 8 |
 | No difference between the starts at any budget | familiarisation does not shrink what a task needs | stop this line; write up where GR00T's task changes go |
 
+A task is judged only if both starts learned it with all 36 units (success at least 0.5); otherwise "within
+0.1 of all 36" can hold at 0. With fewer than 2 judged tasks, nothing is decided and the all-units runs are
+trained longer first. (Added after the smoke test, before any pilot result.)
+
 **Limits of the pilot.** One seed, one scene, five check tasks (three for stage 3). LIBERO-GR00T knows its
 five tasks, so "environment" here includes some task knowledge. Each start's ranking comes from its own
 fine-tune on the same task, so each gets its best-case set; both get the same advantage.

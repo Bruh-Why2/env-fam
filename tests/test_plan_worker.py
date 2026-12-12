@@ -272,7 +272,7 @@ class ReportTests(unittest.TestCase):
         from envfam import report
 
         def verdict(task, libero_ok, base_ok, random_below, concentrated):
-            return {"task": task, "complete": True, "libero_ok": libero_ok, "base_ok": base_ok,
+            return {"task": task, "complete": True, "learned": True, "libero_ok": libero_ok, "base_ok": base_ok,
                     "random_below": random_below, "concentrated": concentrated}
 
         # F and G pass the success conditions, G and I the concentration one: only G passes all of them.
@@ -285,6 +285,28 @@ class ReportTests(unittest.TestCase):
         lines = []
         report.section_decision(lines, verdicts)
         self.assertIn("**Supported**", "\n".join(lines))
+
+    def test_a_task_not_learned_with_all_units_is_not_judged(self):
+        from envfam import report
+
+        def decide(rates):  # {task: success of every run on it, or (all units, few units)}
+            def sr(run, task, weights="final"):
+                full, few = rates[task]
+                return few if run.count("/") == 2 else full
+            with patch.object(report, "sr", sr), patch.object(report, "change", lambda run: None):
+                lines = []
+                report.section_decision(lines, [report._task_verdict(t) for t in rates])
+                return "\n".join(lines)
+
+        # All zero, as in the smoke test: 0.00 is within 0.1 of 0.00, which must not read as "works".
+        text = decide({t: (0.0, 0.0) for t in "FGI"})
+        self.assertIn("**Not decided**", text)
+        self.assertIn("| F | not judged: all-units success 0.00 from base, 0.00 from LIBERO-GR00T | | | |", text)
+        self.assertNotIn("too coarse", text)
+        # One task not learned: the other two still decide.
+        text = decide({"F": (0.96, 0.94), "G": (0.96, 0.94), "I": (0.04, 0.0)})
+        self.assertIn("**Budget too coarse**", text)
+        self.assertIn("| I | not judged", text)
 
     def test_memory_summary(self):
         from envfam import timing
