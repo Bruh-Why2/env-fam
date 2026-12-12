@@ -13,6 +13,11 @@
 #   large:  2 trainings x (1 + 4) + 1 server + 12 simulators = 23 of 24 CPUs; 2 trainings ~ 66 GB of 96
 #   medium: 1 training  x (1 + 4) + 1 server +  6 simulators = 12 of 12 CPUs; 1 training + server ~ 40 GB of 48
 # Re-tune the workers from the smoke report's data-wait column and the GPU memory from its slice column.
+# Job RAM measured in smoke job 22744 (medium; usage.jsonl, programs without file cache): LIBERO-GR00T's
+# training (5 tasks' demos, 12.6 GB in its main process) with its 4 DataLoader processes ~20 GB; a rollout
+# (server + 6 simulators) ~7 GB, more while its server loads the model; a one-task training ~11 GB. The
+# weights saves no longer copy all trainable weights to RAM (envfam/model.py save_weights): that copy, at the
+# end of LIBERO-GR00T's training beside a rollout, hit the 48 GB limit.
 
 case "${1:-}" in
     large)

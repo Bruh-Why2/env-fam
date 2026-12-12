@@ -11,8 +11,9 @@ then its start's file (LIBERO-GR00T's, if it starts there), then its own file.
 
 import json
 from pathlib import Path
+import struct
 
-from safetensors.torch import load_file, save_file
+from safetensors.torch import load_file
 import torch
 
 from envfam.config import BASE_MODEL, EMBODIMENT, GOAL_DATASET, RECIPE
@@ -145,11 +146,26 @@ def check_finite(tensors: dict[str, torch.Tensor], context: str) -> None:
 
 
 def save_weights(model, path: Path, extra: dict | None = None) -> None:
-    """The trainable parameters, fp32, written atomically (the final file's existence marks a run done)."""
-    state = {n: p.detach().float().cpu().contiguous() for n, p in sorted(trainable_named_parameters(model).items())}
-    check_finite(state, f"cannot save {path}")
+    """The trainable parameters, fp32, written atomically (the final file's existence marks a run done).
+
+    A safetensors file (load_file reads it; metadata {"extra": json}), written one tensor at a time: safetensors'
+    save_file needs every tensor in CPU memory at once (older versions copy each to bytes on top), so a run's
+    end held about twice its trainable weights in extra RAM; in smoke job 22744 that is where LIBERO-GR00T's
+    training (all 5 tasks' demos in RAM, beside a rollout) was killed at the job's memory limit."""
+    params = sorted(trainable_named_parameters(model).items())
+    check_finite(dict(params), f"cannot save {path}")
+    header, offset = {"__metadata__": {"extra": json.dumps(extra or {})}}, 0
+    for name, p in params:
+        size = p.numel() * 4
+        header[name] = {"dtype": "F32", "shape": list(p.shape), "data_offsets": [offset, offset + size]}
+        offset += size
+    head = json.dumps(header, separators=(",", ":")).encode()
+    head += b" " * (-len(head) % 8)  # as safetensors: the data starts 8-byte aligned
     tmp = path.with_name(path.name + ".tmp")
-    save_file(state, str(tmp), metadata={"extra": json.dumps(extra or {})})
+    with open(tmp, "wb") as f:
+        f.write(struct.pack("<Q", len(head)) + head)
+        for _, p in params:
+            f.write(p.detach().float().cpu().contiguous().numpy().data)  # little-endian, as the format
     tmp.replace(path)
 
 

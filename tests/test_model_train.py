@@ -11,7 +11,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from safetensors.torch import load_file
+from safetensors import safe_open
+from safetensors.torch import load_file, save_file
 import torch
 
 from envfam.data import Batches
@@ -96,6 +97,25 @@ class TrainTests(unittest.TestCase):
             self.assertTrue(torch.equal(a, b), n)
         with self.assertRaises(ValueError):
             load_weights(fresh, self.dir / "weights.safetensors", expect={"action_head.vlln.weight"})
+
+    def test_weight_file_is_the_file_safetensors_writes(self):
+        m = model()
+        with torch.no_grad():  # a bf16 tensor (saved as fp32) and a 0-d one, as GR00T's model may hold
+            m.extra_bf16 = torch.nn.Parameter(torch.randn(3, 5).to(torch.bfloat16))
+            m.extra_scalar = torch.nn.Parameter(torch.tensor(2.5))
+        extra = {"run": "libero/F", "units": ["vlm.layer03"]}
+        save_weights(m, self.dir / "ours.safetensors", extra)
+        expected = {n: p.detach().float().contiguous() for n, p in sorted(trainable_named_parameters(m).items())}
+        save_file(expected, str(self.dir / "theirs.safetensors"), metadata={"extra": json.dumps(extra)})
+        ours = load_file(str(self.dir / "ours.safetensors"))
+        self.assertEqual(list(ours), list(load_file(str(self.dir / "theirs.safetensors"))))
+        for name, value in expected.items():
+            self.assertEqual(ours[name].dtype, torch.float32)
+            self.assertTrue(torch.equal(ours[name], value), name)
+        with safe_open(str(self.dir / "ours.safetensors"), "pt") as f:
+            self.assertEqual(json.loads(f.metadata()["extra"]), extra)
+        self.assertEqual((self.dir / "ours.safetensors").stat().st_size, (self.dir / "theirs.safetensors").stat().st_size)
+        self.assertFalse((self.dir / "ours.safetensors.tmp").exists())
 
     def test_interrupted_training_resumes_identically(self):
         steps = 12  # save_every = 4

@@ -187,7 +187,9 @@ def train(run_dir, model, batches, steps: int, probes: dict[str, dict], save_at=
         if done % save_every == 0 and done < steps:
             check_finite(named, f"weights at step {done}")
             state = {"step": done, "steps": steps,
-                     "weights": {n: p.detach().cpu() for n, p in named.items()},
+                     # On the device: torch.save copies one tensor at a time to the CPU, as for the
+                     # optimizer state (a .cpu() copy of all weights cost GBs of RAM).
+                     "weights": {n: p.detach() for n, p in named.items()},
                      "optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict(),
                      "rng": _rng_state(device)}
             tmp = resume_path.with_name("resume.pt.tmp")
