@@ -2,9 +2,10 @@
 
     python -m envfam.report --out <dir>
 
-Writes <dir>/summary.md, <dir>/change_profiles.csv, <dir>/success.csv and, if matplotlib is installed,
-<dir>/change_<T>.png and <dir>/budget_<T>.png. Works on a partial run: missing numbers show as "-".
-Section 7 (speed, memory and, in the smoke test, the projected pilot time) comes from envfam/timing.py.
+Writes <dir>/summary.md, <dir>/change_profiles.csv, <dir>/success.csv, <dir>/held_out_loss.csv and, if
+matplotlib is installed, <dir>/change_<T>.png and <dir>/budget_<T>.png. Works on a partial run: missing numbers show as "-".
+Section 7 (speed, memory and, in the smoke test, the projected pilot time) comes from envfam/timing.py;
+sections 8 and 10 are the follow-ups (PLAN.md sections 10 and 11), section 9 the held-out loss curves.
 """
 
 import argparse
@@ -14,9 +15,9 @@ from pathlib import Path
 import statistics
 
 from envfam import timing
-from envfam.config import BUDGET_TASKS, CHECK, FAMILIAR, RECIPE, SCALE
-from envfam.plan import failed_path, gate, is_done, items, key
-from envfam.runs import Run, eval_result
+from envfam.config import BUDGET_TASKS, CHECK, FAMILIAR, FOLLOWUP_TASKS, RECIPE, SCALE
+from envfam.plan import failed_path, gate, is_done, items, key, random_runs, stage3_runs
+from envfam.runs import STARTS, Run, eval_result
 from envfam.units import ranking
 
 NOISE = 0.1  # "clearly different" success rates: about the 95% half-width at 50 episodes
@@ -204,8 +205,8 @@ def _task_verdict(t: str) -> dict:
     v["complete"] = True
     # A task that all 36 units did not learn says nothing about 2 units: 0.00 is "within 0.1" of 0.00.
     v["learned"] = min(v["L_all"], v["B_all"]) >= LEARNED
-    v["libero_ok"] = v["L2"] >= v["L_all"] - NOISE
-    v["base_ok"] = v["B2"] >= v["B_all"] - NOISE
+    v["libero_ok"] = within(v["L2"], v["L_all"])
+    v["base_ok"] = within(v["B2"], v["B_all"])
     v["random_below"] = v["R2"] < v["L2"] - NOISE
     v["concentrated"] = v["n80"] is not None and v["n80"][1] < v["n80"][0]
     return v
@@ -258,6 +259,129 @@ def section_decision(lines: list[str], verdicts: list[dict]) -> None:
     else:
         outcome = "**No clear pattern** across the tasks: read the tables; consider a second seed."
     lines += [outcome, ""]
+
+
+def within(few: float, full: float) -> bool:
+    """Whether a restricted run does as well as its all-units run: at most NOISE below it."""
+    return few >= full - NOISE - 1e-9  # 1e-9: 0.96 - 0.1 and 0.86 must compare as equal
+
+
+def section_interface(lines: list[str], rows: list[dict]) -> None:
+    """The interface-only runs beside the all-units ones, read by the rule of PLAN.md section 10."""
+    snaps = [f"step_{s:06d}" for s in RECIPE.speed_snapshots]
+    k2 = RECIPE.control_k
+    lines += ["## 8. Follow-up: training only the interface (PLAN.md section 10)", "",
+              "No unit trains: only the state/action encoders and decoder, the position embedding, the VL layer norm "
+              "and the DiT's timestep encoder and output layers.", "",
+              "| task | start | trained | " + " | ".join(f"SR @{s}" for s in RECIPE.speed_snapshots) +
+              f" | SR @{RECIPE.task_steps} |", "|---|---|---|" + "---|" * (len(snaps) + 1)]
+    results = {}
+    for t in FOLLOWUP_TASKS:
+        for start in STARTS:
+            for label, run in (("all units", f"{start}/{t}"), (f"top {k2}", f"{start}/{t}/top{k2}"),
+                               ("interface only", f"{start}/{t}/interface")):
+                # the top-k runs kept no snapshots
+                cells = ["" if label.startswith("top") else fmt(run, t, w) for w in snaps] + [fmt(run, t)]
+                lines.append(f"| {t} | {start} | {label} | " + " | ".join(cells) + " |")
+            for w in snaps + ["final"]:
+                rows.append({"task": t, "run": f"{start}/{t}/interface", "weights": w,
+                             "success_rate": sr(f"{start}/{t}/interface", t, w)})
+            full, alone = sr(f"{start}/{t}", t), sr(f"{start}/{t}/interface", t)
+            if full is None or alone is None:
+                results[t, start] = None
+            elif full < LEARNED:
+                results[t, start] = "not judged"
+            else:
+                results[t, start] = "works" if within(alone, full) else "fails"
+    lines += ["", f"Works: at {RECIPE.task_steps} steps, at most {NOISE} below the same start's all-units success.", ""]
+    lines += [f"- {t}: " + ", ".join(f"from {start} {results[t, start] or 'not finished'}" for start in STARTS)
+              for t in FOLLOWUP_TASKS]
+    lines += ["", interface_outcome(results), ""]
+
+
+def interface_outcome(results: dict) -> str:
+    """The reading of {(task, start): works / fails / not judged / None}; every task must agree."""
+    if None in results.values():
+        return "Not decided: not all runs are finished."
+    if "not judged" in results.values():
+        return "**Not decided**: an all-units run did not learn its task."
+    patterns = {(results[t, "base"], results[t, "libero"]) for t, _ in results}
+    if len(patterns) > 1:
+        return "**Mixed**: the tasks disagree; read the table."
+    return {
+        ("fails", "works"): "**Supported**: once the environment is known, no unit has to change to learn the task.",
+        ("works", "works"): "**Units barely needed**: the interface alone is enough from either start, so which units "
+                            "change says little about what the task needs.",
+        ("fails", "fails"): "**Units needed, from either start**: the pilot's 2-unit runs did need their units, "
+                            "though which ones hardly mattered. Next: compare budgets at fewer steps.",
+        ("works", "fails"): "**Unexpected**: the interface alone is enough from base but not from LIBERO-GR00T.",
+    }[patterns.pop()]
+
+
+def section_loss(lines: list[str], out: Path) -> None:
+    """Held-out loss during training of every run on the budget tasks; the full curves go to a CSV."""
+    shown = [0, *RECIPE.speed_snapshots, RECIPE.task_steps]
+    lines += ["## 9. Held-out loss during training", "",
+              f"Flow-matching loss on {RECIPE.probe_frames} fixed frames of the task's held-out demos (fixed noise). "
+              "Compare it between runs on the same task only; a lower loss need not mean a higher success rate.", "",
+              "| task | start | trained | " + " | ".join(f"@{s}" for s in shown) + " | lowest (step) |",
+              "|---|---|---|" + "---|" * (len(shown) + 1)]
+    with open(out / "held_out_loss.csv", "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["run", "step", "held_out_loss"])
+        for t in BUDGET_TASKS:
+            names = [f"{start}/{t}" for start in STARTS] + stage3_runs(t)
+            if t in FOLLOWUP_TASKS:
+                names += [f"{start}/{t}/interface" for start in STARTS] + random_runs(t)
+            for run in sorted(names, key=lambda n: STARTS.index(n.split("/")[0])):  # stable: by start
+                curve = {r["step"]: r["probe"][f"{t}:held-out"] for r in Run(run).train_log()
+                         if f"{t}:held-out" in r.get("probe", {})}
+                if not curve:
+                    continue
+                writer.writerows([run, step, loss] for step, loss in sorted(curve.items()))
+                best = min(curve, key=curve.get)
+                label = run.split("/")[2] if run.count("/") == 2 else "all units"
+                lines.append(f"| {t} | {run.split('/')[0]} | {label} | " +
+                             " | ".join(f"{curve[s]:.3f}" if s in curve else "-" for s in shown) +
+                             f" | {curve[best]:.3f} ({best}) |")
+    lines.append("")
+
+
+def trained_units(run: str) -> str:
+    path = Run(run).dir / "run.json"
+    chosen = json.loads(path.read_text()).get("units") if path.exists() else None
+    return " ".join(map(short, chosen)) if chosen else "-"
+
+
+def section_random(lines: list[str], rows: list[dict]) -> None:
+    """Base with random units beside base's own and LIBERO-GR00T's top units, read by PLAN.md section 11."""
+    k = RECIPE.control_k
+    lines += ["## 10. Follow-up: base with random units (PLAN.md section 11)", "",
+              f"Success at {RECIPE.task_steps} steps of base trained with {k} units (plus the interface).", "",
+              "| task | pair | units | success |", "|---|---|---|---|"]
+    readings = []
+    for t in FOLLOWUP_TASKS:
+        own, swapped, drawn = f"base/{t}/top{k}", f"base/{t}/swap{k}", random_runs(t)
+        named = [("base's top", own), ("LIBERO-GR00T's top", swapped)]
+        named += [(f"random {n}", run) for n, run in enumerate(drawn, 1)]
+        lines += [f"| {t} | {label} | {trained_units(run)} | {fmt(run, t)} |" for label, run in named]
+        rows += [{"task": t, "run": run, "weights": "final", "success_rate": sr(run, t)} for run in drawn]
+        readings.append(f"- {t}: " + random_reading(sr(own, t), sr(swapped, t), [sr(run, t) for run in drawn]))
+    lines += ["", f"Better or worse: more than {NOISE} apart, against the mean of the random pairs.", "", *readings, ""]
+
+
+def random_reading(own: float | None, swapped: float | None, drawn: list[float | None]) -> str:
+    """One task's reading: is LIBERO-GR00T's pair better than random, is base's pair worse, both or neither?"""
+    if None in (own, swapped, *drawn):
+        return "not finished."
+    mean = statistics.mean(drawn)
+    found = []
+    if not within(mean, swapped):
+        found.append("**LIBERO-GR00T's pair is better than random**")
+    if not within(own, mean):
+        found.append("**base's pair is worse than random**")
+    return (f"random pairs {mean:.2f} on average ({min(drawn):.2f} to {max(drawn):.2f}), base's {own:.2f}, "
+            f"LIBERO-GR00T's {swapped:.2f}: {' and '.join(found) or 'no clear difference'}.")
 
 
 # --- Figures (optional) ---------------------------------------------------------------------------------
@@ -332,6 +456,9 @@ def main():
     verdicts = section_stage3(lines, rows, out)
     section_decision(lines, verdicts)
     timing.section(lines)
+    section_interface(lines, rows)
+    section_loss(lines, out)
+    section_random(lines, rows)
     with open(out / "success.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=["task", "run", "weights", "success_rate"])
         writer.writeheader()

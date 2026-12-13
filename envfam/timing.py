@@ -10,7 +10,7 @@ import json
 import math
 import statistics
 
-from envfam.config import PILOT_BUDGET_TASKS, PILOT_CHECK, RUNS_DIR, SCALE, Recipe
+from envfam.config import PILOT_BUDGET_TASKS, PILOT_CHECK, PILOT_FOLLOWUP_TASKS, RUNS_DIR, SCALE, Recipe
 from envfam.plan import items, key
 from envfam.runs import Run, eval_result
 
@@ -158,8 +158,10 @@ def projection(lines: list[str], stats: list[dict], evals: list[dict], spans: di
     r_def = rate("default")
     r_units = rate("units") or r_def
     n_check, n_budget = len(PILOT_CHECK), len(PILOT_BUDGET_TASKS)
-    n_stage3 = n_budget * (2 * len(pilot.budgets) + 3)
-    n_speed = 2 * n_budget * len(pilot.speed_snapshots)
+    n_interface = 2 * len(PILOT_FOLLOWUP_TASKS)
+    n_stage3 = n_budget * (2 * len(pilot.budgets) + 3) + n_interface  # trainings of a few units or none
+    n_stage3 += len(PILOT_FOLLOWUP_TASKS) * pilot.random_draws
+    n_speed = (2 * n_budget + n_interface) * len(pilot.speed_snapshots)
     gpu_s = (overhead * (1 + 2 * n_check + n_stage3) + pilot.libero_steps / r_def
              + 2 * n_check * pilot.task_steps / r_def + n_stage3 * pilot.task_steps / r_units + 2 * n_check * change_s)
     libero_s = overhead + pilot.libero_steps / r_def

@@ -67,10 +67,17 @@ class RunTests(unittest.TestCase):
         self.assertEqual(Run("base/F").save_at, RECIPE.speed_snapshots)  # budget tasks only
         self.assertEqual(Run("base/C").save_at, ())
         self.assertEqual(Run("libero/F/top2").save_at, ())
+        alone = Run("libero/F/interface")
+        self.assertEqual((alone.start, alone.task, alone.budget, alone.stage), ("libero", "F", ("interface", 0), 3))
+        self.assertIsNone(alone.ranking_run)
+        self.assertEqual([(r.budget, r.draw, r.stage) for r in map(Run, planmod.random_runs("F"))],
+                         [(("rand", 2), 0, 3), (("rand", 2), 1, 3), (("rand", 2), 2, 3)])
+        self.assertIsNone(Run("base/F/rand2c").ranking_run)
+        self.assertEqual(alone.save_at, RECIPE.speed_snapshots)
         self.assertEqual([p.name for p in Run("libero/F/top2").weight_files()],
                          ["weights.safetensors", "weights.safetensors"])
         self.assertEqual(Run("libero/F/top2").weight_files()[0].parent.name, "libero")
-        for bad in ("libero/A", "base/F/top0", "x/F", "base/F/foo2", "base"):
+        for bad in ("libero/A", "base/F/top0", "x/F", "base/F/foo2", "base/F/interface2", "base/F/top2b", "base/F/rand0b", "base/F/rand2a", "base"):
             with self.assertRaises(ValueError):
                 Run(bad)
 
@@ -89,15 +96,23 @@ class RunTests(unittest.TestCase):
         self.assertEqual(r, random_units(units, "F", 2))
         self.assertEqual(len(r), 2)
         self.assertIsNone(choose_units(Run("base/F"), units))
+        self.assertEqual(choose_units(Run("base/F/rand2"), units), choose_units(Run("libero/F/rand2"), units))
+        real = [f"dit.block{i:02d}" for i in range(32)] + [f"vlm.layer{i}" for i in range(12, 16)]  # GR00T's 36
+        drawn = {t: [random_units(real, t, 2, d) for d in range(3)] for t in "FI"}
+        self.assertEqual(drawn["F"][0], ["dit.block14", "dit.block24"])  # the pilot's draws, which must not move
+        self.assertEqual(drawn["I"][0], ["dit.block12", "dit.block14"])
+        for pairs in drawn.values():
+            self.assertEqual(len({tuple(p) for p in pairs}), 3)  # three different pairs per task
+        self.assertEqual(choose_units(Run("base/F/interface"), units), [])  # no unit; None would mean all
 
 
 class PlanTests(unittest.TestCase):
     def test_counts_match_plan_md(self):
         items = planmod.items()
         kinds = [i["kind"] for i in items]
-        self.assertEqual(kinds.count("train"), 32)
+        self.assertEqual(kinds.count("train"), 32 + 4 + 6)  # the pilot, interface-only, random pairs
         self.assertEqual(kinds.count("change"), 10)
-        self.assertEqual(sum(len(i["tasks"]) for i in items if i["kind"] == "eval"), 58)
+        self.assertEqual(sum(len(i["tasks"]) for i in items if i["kind"] == "eval"), 58 + 12 + 6)
         self.assertEqual(len({planmod.key(i) for i in items}), len(items))
 
     def test_readiness(self):
@@ -307,6 +322,52 @@ class ReportTests(unittest.TestCase):
         text = decide({"F": (0.96, 0.94), "G": (0.96, 0.94), "I": (0.04, 0.0)})
         self.assertIn("**Budget too coarse**", text)
         self.assertIn("| I | not judged", text)
+
+    def test_interface_section_and_loss_curves(self):
+        from envfam import report
+
+        fakes.clear_runs()
+        run_worker()
+        log = [{"step": s, "probe": {"F:held-out": v}} for s, v in ((0, 1.2), (500, 0.3), (750, 0.15), (3000, 0.2))]
+        Run("base/F/interface").dir.joinpath("train_log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in log))
+        out = fakes.TMP / "report_interface"
+        with patch.object(sys, "argv", ["report", "--out", str(out)]), redirect_stdout(io.StringIO()):
+            report.main()
+        text = (out / "summary.md").read_text()
+        self.assertIn("- F: from base fails, from libero works", text)
+        self.assertIn("once the environment is known", text)
+        self.assertIn("## 10. Follow-up: base with random units", text)
+        self.assertIn("| F | random 3 | - |", text)
+        self.assertIn("F,base/F/rand2c,final,", (out / "success.csv").read_text())
+        self.assertIn("| F | base | interface | 1.200 | 0.300 | - | 0.200 | 0.150 (750) |", text)
+        self.assertIn("base/F/interface,750,0.15", (out / "held_out_loss.csv").read_text())
+        self.assertIn("F,base/F/interface,step_000500,0.3", (out / "success.csv").read_text())
+
+    def test_interface_outcome_needs_every_task_to_agree(self):
+        from envfam.report import interface_outcome, within
+
+        def outcome(f, i):
+            return interface_outcome({("F", "base"): f[0], ("F", "libero"): f[1], ("I", "base"): i[0], ("I", "libero"): i[1]})
+
+        self.assertIn("Supported", outcome(("fails", "works"), ("fails", "works")))
+        self.assertIn("Units barely needed", outcome(("works", "works"), ("works", "works")))
+        self.assertIn("Units needed", outcome(("fails", "fails"), ("fails", "fails")))
+        self.assertIn("Mixed", outcome(("fails", "works"), ("works", "works")))
+        self.assertIn("Not decided", outcome(("fails", "works"), ("works", None)))
+        self.assertIn("Not decided", outcome(("not judged", "works"), ("fails", "works")))
+        for full in range(10, 51):  # exactly 5 of 50 episodes fewer is within 0.1, 6 fewer is not
+            self.assertTrue(within((full - 5) / 50, full / 50))
+            self.assertFalse(within((full - 6) / 50, full / 50))
+
+    def test_random_reading(self):
+        from envfam.report import random_reading
+
+        good, poor = "LIBERO-GR00T's pair is better", "base's pair is worse"
+        for drawn, expected in (((0.70, 0.72, 0.74), (True, False)), ((0.84, 0.86, 0.88), (False, True)),
+                                ((0.78, 0.80, 0.82), (False, False))):  # F's pilot numbers: 0.72 and 0.86
+            text = random_reading(0.72, 0.86, list(drawn))
+            self.assertEqual((good in text, poor in text), expected, text)
+        self.assertIn("not finished", random_reading(0.72, 0.86, [0.8, None, 0.8]))
 
     def test_memory_summary(self):
         from envfam import timing

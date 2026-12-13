@@ -7,13 +7,13 @@ match vla-unlearning's drift output.
 
 Scopes:
     None (default)  NVIDIA's default trainable scope: projectors, VL layer norm, DiT, top-4 LLM layers
-    [units]         the default scope minus the units not listed. The "interface" (the default scope's
+    [units]         the default scope minus the units not listed ([]: no unit). The "interface" (the default scope's
                     parameters outside the units: projectors, VL layer norm, timestep encoder, proj_out)
                     always stays trainable.
 
 Unit choice of a stage-3 run (envfam/runs.py names them): top<k> = the k units that changed most in the
 start's own stage-2 run on the task; swap<k> = the other start's top k; rand<k> = k units drawn at random
-from a seed fixed per (task, k).
+from a seed fixed per (task, k) and draw (rand<k>, rand<k>b, ...); interface = no unit (PLAN.md section 10).
 """
 
 import numpy as np
@@ -103,9 +103,9 @@ def ranking(change: dict) -> list[str]:
     return sorted(order, key=lambda u: (-change["units"][u]["change"], order.index(u)))
 
 
-def random_units(all_units: list[str], task: str, k: int) -> list[str]:
-    """k units drawn uniformly without replacement, from a seed fixed per (task, k); in model order."""
-    rng = np.random.default_rng([RECIPE.seed, ord(task), k, 7])
+def random_units(all_units: list[str], task: str, k: int, draw: int = 0) -> list[str]:
+    """k units drawn uniformly without replacement, from a seed fixed per (task, k, draw); in model order."""
+    rng = np.random.default_rng([RECIPE.seed, ord(task), k, 7] + ([draw] if draw else []))  # draw 0: the pilot's
     picked = set(rng.choice(len(all_units), k, replace=False).tolist())
     return [u for i, u in enumerate(all_units) if i in picked]
 
@@ -117,8 +117,10 @@ def choose_units(run, all_units: list[str]) -> list[str] | None:
     kind, k = run.budget
     if k > len(all_units):
         raise ValueError(f"{run}: budget {k} exceeds the {len(all_units)} units")
+    if kind == "interface":
+        return []
     if kind == "rand":
-        return random_units(all_units, run.task, k)
+        return random_units(all_units, run.task, k, run.draw)
     source = run.ranking_run
     if not source.change_path.exists():
         raise RuntimeError(f"{run} needs the change profile of {source} ({source.change_path}), which is missing")

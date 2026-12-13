@@ -5,6 +5,8 @@
     <start>/<T>/top<k>  stage 3: T from <start>, only the top-k units of <start>/<T>'s change trainable
     <start>/<T>/swap<k> control: T from <start>, the top-k units of the OTHER start's <other>/<T>
     <start>/<T>/rand<k> control: T from <start>, k units drawn at random (fixed seed per task and k)
+    <start>/<T>/rand<k>b   the same with the second draw of k units (c: the third, ...; PLAN.md section 11)
+    <start>/<T>/interface  follow-up (PLAN.md section 10): T from <start>, the interface alone, no unit trainable
 
 Files of a run, under RUNS_DIR/<name>/:
     weights.safetensors       final weights (its trained parameters only); its existence marks the run done
@@ -26,7 +28,7 @@ import re
 from envfam.config import BUDGET_TASKS, CHECK, FAMILIAR, RECIPE, RUNS_DIR
 
 STARTS = ("base", "libero")
-_NAME = re.compile(r"^(base|libero)/([A-J])(?:/(top|swap|rand)(\d+))?$")
+_NAME = re.compile(r"^(base|libero)/([A-J])(?:/(?:(top|swap|rand)(\d+)|(interface)|rand(\d+)([b-z])))?$")
 
 
 def other(start: str) -> str:
@@ -40,14 +42,14 @@ class Run:
     def __post_init__(self):
         if self.name != "libero":
             m = _NAME.match(self.name)
-            if not m or m.group(2) not in CHECK or (m.group(3) and int(m.group(4)) < 1):
+            if not m or m.group(2) not in CHECK or int(m.group(4) or m.group(6) or 1) < 1:
                 raise ValueError(f"not a run of the pilot: {self.name!r}")
 
     # --- What the run is ---
 
     @property
     def _parts(self):
-        return _NAME.match(self.name).groups() if self.name != "libero" else (None, None, None, None)
+        return _NAME.match(self.name).groups() if self.name != "libero" else (None,) * 7
 
     @property
     def start(self) -> str:
@@ -64,9 +66,20 @@ class Run:
 
     @property
     def budget(self) -> tuple[str, int] | None:
-        """(kind, k) of a stage-3 run (kind top / swap / rand), None for the default scope."""
-        kind, k = self._parts[2], self._parts[3]
+        """(kind, k) of a run that trains only k units (kind top / swap / rand, or interface with k = 0), None
+        for the default scope."""
+        kind, k, interface, later_k, _ = self._parts[2:]
+        if interface:
+            return ("interface", 0)
+        if later_k:
+            return ("rand", int(later_k))
         return (kind, int(k)) if kind else None
+
+    @property
+    def draw(self) -> int:
+        """Which draw of random units a rand run trains: rand2 -> 0, rand2b -> 1, rand2c -> 2."""
+        letter = self._parts[6]
+        return ord(letter) - ord("a") if letter else 0
 
     @property
     def stage(self) -> int:
@@ -80,8 +93,9 @@ class Run:
     def save_at(self) -> tuple[int, ...]:
         if self.name == "libero":
             return RECIPE.libero_save_at
-        # Learning-speed snapshots: only the stage-2 runs whose snapshots are rolled out (plan.py).
-        return RECIPE.speed_snapshots if self.stage == 2 and self.task in BUDGET_TASKS else ()
+        # Learning-speed snapshots: only the runs whose snapshots are rolled out (plan.py).
+        rolled_out = (self.stage == 2 and self.task in BUDGET_TASKS) or self.budget == ("interface", 0)
+        return RECIPE.speed_snapshots if rolled_out else ()
 
     @property
     def start_run(self) -> "Run | None":
@@ -89,8 +103,8 @@ class Run:
 
     @property
     def ranking_run(self) -> "Run | None":
-        """The stage-2 run whose change profile picks a stage-3 run's units (None for rand and default)."""
-        if not self.budget or self.budget[0] == "rand":
+        """The stage-2 run whose change profile picks a stage-3 run's units (None for rand, interface and default)."""
+        if not self.budget or self.budget[0] in ("rand", "interface"):
             return None
         source = self.start if self.budget[0] == "top" else other(self.start)
         return Run(f"{source}/{self.task}")

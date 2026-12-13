@@ -46,6 +46,9 @@ PILOT_CHECK = ("C", "F", "G", "H", "I")
 PILOT_BUDGET_TASKS = ("F", "G", "I")
 # The smoke test runs every kind of item once, on one check task.
 CHECK, BUDGET_TASKS = (("F",), ("F",)) if SCALE == "smoke" else (PILOT_CHECK, PILOT_BUDGET_TASKS)
+# The follow-ups (PLAN.md sections 10 and 11); without G, which every pilot run learned to 1.00.
+PILOT_FOLLOWUP_TASKS = ("F", "I")
+FOLLOWUP_TASKS = ("F",) if SCALE == "smoke" else PILOT_FOLLOWUP_TASKS
 
 
 def instruction(letter: str) -> str:
@@ -77,9 +80,10 @@ class Recipe:
     gate: float = 0.8
     # --- Stages 2 and 3: learning one check task ---
     task_steps: int = 3_000
-    speed_snapshots: tuple = (500, 1_000)  # rollouts of the stage-2 runs of BUDGET_TASKS here too
+    speed_snapshots: tuple = (500, 1_000)  # rollouts here too: stage 2 on BUDGET_TASKS, interface-only runs
     budgets: tuple = (2, 8)  # top-k units of the top-k check
     control_k: int = 2  # units of the swap and random controls
+    random_draws: int = 3  # random units from base: how many draws per task (PLAN.md section 11)
     # --- Held-out demos and measurements ---
     held_out_demos: int = 5  # per check task, never trained on
     change_frames: int = 64  # held-out frames on which unit changes are measured
@@ -101,7 +105,7 @@ class Recipe:
 
 SMOKE_RECIPE = Recipe(
     libero_steps=100, libero_save_at=(50,), gate=0.0, task_steps=100, speed_snapshots=(20, 40),
-    change_frames=8, change_batch=4, probe_frames=4, log_every=10, probe_every=20, eval_episodes=2,
+    change_frames=8, change_batch=4, probe_frames=4, log_every=10, probe_every=20, eval_episodes=2, random_draws=2,
 )
 RECIPE = SMOKE_RECIPE if SCALE == "smoke" else Recipe()
 

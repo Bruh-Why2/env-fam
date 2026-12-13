@@ -56,6 +56,9 @@ class UnitTests(unittest.TestCase):
         self.assertTrue(any(n.startswith("action_head.state_encoder") for n in interface))
         self.assertTrue(any(n.startswith("action_head.model.proj_out_1") for n in interface))
         self.assertTrue(any(n.startswith("action_head.model.timestep_encoder") for n in interface))
+        alone = model()
+        apply_scope(alone, [])  # the interface-only runs
+        self.assertEqual(set(trainable_named_parameters(alone)), interface)
         with self.assertRaises(ValueError):
             apply_scope(model(), ["dit.block99.self"])
 
@@ -85,6 +88,17 @@ class TrainTests(unittest.TestCase):
                 self.assertTrue(torch.equal(value, start[name]), f"{name} must stay frozen")
         self.assertEqual(set(load_file(str(self.dir / "weights.safetensors"))), trainable)
         self.assertFalse((self.dir / "resume.pt").exists())
+
+    def test_interface_only_training_learns_and_leaves_every_unit(self):
+        m = model()
+        apply_scope(m, [])
+        start = copy.deepcopy(m.state_dict())
+        train(self.dir, m, batches(6), 6, {}, save_at=(2,), num_workers=0)
+        saved = set(load_file(str(self.dir / "weights.safetensors")))
+        self.assertEqual(saved, set(trainable_named_parameters(m)))
+        self.assertEqual(saved, set(load_file(str(self.dir / "step_000002.safetensors"))))
+        changed = {n for n, v in m.state_dict().items() if not torch.equal(v, start[n])}
+        self.assertEqual(changed, saved)
 
     def test_snapshots_and_weight_round_trip(self):
         m = model()

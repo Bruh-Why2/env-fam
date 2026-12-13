@@ -199,3 +199,64 @@ and its rollout results. Stage-2 runs also keep their per-unit change profile. T
    two trainings at once), peak GPU memory and RAM, and seconds per episode. Section 6 is then re-sized.
 4. **Pilot:** stages 1-3 in 48 h jobs on that slice, each queueing its successor until the plan is done.
 5. **Report** (section 8).
+
+## 10. Follow-up: training only the interface (added 14 Dec 2026, after the pilot's results)
+
+**What the pilot showed** (88 of 88 items, one seed). LIBERO-GR00T passed its gate at 0.96 and scored 0 on every
+check task before learning it.
+
+| | F | G | I |
+|---|---|---|---|
+| Success at 500 steps, all units: base / LIBERO-GR00T | 0.02 / 0.40 | 0.66 / 0.92 | 0.18 / 0.82 |
+| Success at 3000 steps, all units: base / LIBERO-GR00T | 0.88 / 0.96 | 1.00 / 1.00 | 1.00 / 0.98 |
+| Top 2 units, 3000 steps: base / LIBERO-GR00T | 0.72 / 0.90 | 1.00 / 1.00 | 0.90 / 0.94 |
+| Random 2 units, 3000 steps: LIBERO-GR00T | 0.90 | 1.00 | 0.94 |
+
+LIBERO-GR00T learns faster, but both starts learn with 2 units, and random units do as well as the top 2. Section 7
+gives "the budget is too coarse".
+
+**Why this before top 1 or LoRA.** Every few-unit run also trains the interface, which is most of what it trains
+(about 336M of 404M parameters at top 2) and was never tested alone. If the interface is enough by itself, the number
+of units means nothing.
+
+**Runs.** F and I (G is learned to 1.00 by every run), from base and from LIBERO-GR00T, with no unit trainable.
+Everything else as in stage 2, snapshots at 500 and 1000 steps included: 4 trainings, 12 rollout evaluations.
+
+**Reading.** Interface-only *works* if at 3000 steps it is at most 0.1 below the same start's all-units success (the
+rule of section 7). F and I must agree; otherwise the result is mixed.
+
+| From base | From LIBERO-GR00T | Reading |
+|---|---|---|
+| fails | works | supports the claim in its strongest form: once the environment is known, no unit has to change |
+| works | works | the units are barely needed, so ranking them says little |
+| fails | fails | units are needed, but which ones hardly matters: compare budgets at 500 steps, not 3000 |
+| works | fails | unexpected: look at the runs before concluding anything |
+
+The report also tabulates the held-out loss curves that every run already logged.
+
+## 11. Follow-up: base with random pairs (added 14 Dec 2026, before any result of section 10)
+
+**Why.** On F, LIBERO-GR00T's pair did better than base's pair from both starts (from base 0.86 against 0.72, from
+LIBERO-GR00T 0.90 against 0.76). Either LIBERO-GR00T's ranking points at the layers the task needs, or base's ranking
+points at poor ones and most other pairs would do. From LIBERO-GR00T a random pair did as well as its top pair; base
+was never trained with one.
+
+**Runs.** F and I from base, with three random pairs each, as the 2-unit runs of section 5: 6 trainings, 6 rollout
+evaluations. The seeds are fixed in the code, and the first pair of each task is the one LIBERO-GR00T trained with in
+the pilot.
+
+| Task | Pair 1 | Pair 2 | Pair 3 |
+|---|---|---|---|
+| F | DiT 14, 24 | DiT 26, LLM 12 | DiT 15, 26 |
+| I | DiT 12, 14 | DiT 3, 16 | DiT 10, 24 |
+
+**Reading**, per task, with the mean of the three random pairs:
+
+| Random pairs from base | Reading | On F |
+|---|---|---|
+| more than 0.1 below LIBERO-GR00T's pair | LIBERO-GR00T's pair is better than random | mean below 0.76 |
+| more than 0.1 above base's pair | base's pair is worse than random | mean above 0.82 |
+| neither | no clear difference | 0.76 to 0.82 |
+
+F is the main test. On I base's pair has 0.90 and LIBERO-GR00T's 1.00, so I can show the first reading but not the
+second. Three pairs cannot prove a ranking: if the random pairs differ much among themselves, more are needed.

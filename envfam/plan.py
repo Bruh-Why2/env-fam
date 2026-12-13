@@ -1,4 +1,4 @@
-"""The pilot's work items (PLAN.md sections 2-6) and when each can run.
+"""The pilot's work items (PLAN.md sections 2-6, and the follow-ups of 10 and 11) and when each can run.
 
 An item is one of
     {"kind": "train",  "run": "libero/F/top2"}
@@ -13,7 +13,7 @@ States: done, running (given by the worker), failed, ready (can run now), waitin
 
 import json
 
-from envfam.config import BUDGET_TASKS, CHECK, FAMILIAR, RECIPE, RUNS_DIR
+from envfam.config import BUDGET_TASKS, CHECK, FAMILIAR, FOLLOWUP_TASKS, RECIPE, RUNS_DIR
 from envfam.runs import STARTS, Run, eval_dir
 
 
@@ -22,6 +22,11 @@ def stage3_runs(task: str) -> list[str]:
     runs += [f"{start}/{task}/swap{RECIPE.control_k}" for start in STARTS]
     runs.append(f"libero/{task}/rand{RECIPE.control_k}")
     return runs
+
+
+def random_runs(task: str) -> list[str]:
+    """Base with random units, one run per draw; the first draw is the pair of libero/<task>/rand<k>."""
+    return [f"base/{task}/rand{RECIPE.control_k}{'' if d == 0 else chr(ord('a') + d)}" for d in range(RECIPE.random_draws)]
 
 
 def items() -> list[dict]:
@@ -49,6 +54,13 @@ def items() -> list[dict]:
         plan += [train(run) for run in stage3_runs(t)]
     for t in BUDGET_TASKS:
         plan += [evaluate(run, [t]) for run in stage3_runs(t)]
+    interface = [(f"{start}/{t}/interface", t) for t in FOLLOWUP_TASKS for start in STARTS]
+    plan += [train(run) for run, _ in interface]
+    plan += [evaluate(run, [t]) for run, t in interface]
+    plan += [evaluate(run, [t], weights=f"step_{s:06d}") for run, t in interface for s in RECIPE.speed_snapshots]
+    drawn = [(run, t) for t in FOLLOWUP_TASKS for run in random_runs(t)]
+    plan += [train(run) for run, _ in drawn]
+    plan += [evaluate(run, [t]) for run, t in drawn]
     return plan
 
 
