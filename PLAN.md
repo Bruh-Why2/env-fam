@@ -260,3 +260,54 @@ the pilot.
 
 F is the main test. On I base's pair has 0.90 and LIBERO-GR00T's 1.00, so I can show the first reading but not the
 second. Three pairs cannot prove a ranking: if the random pairs differ much among themselves, more are needed.
+
+**Results of sections 10 and 11** (116 of 116 items). The interface alone reached 0.62 (F) and 0.60 (I) from base, 0.78
+and 0.68 from LIBERO-GR00T: it fails from both starts, so units are needed. Random pairs from base averaged 0.75 on F
+against 0.86 for LIBERO-GR00T's pair (better than random, 2 of 150 episodes past the limit), and 0.99 on I against 1.00
+(no difference).
+
+## 12. Follow-up: what a new task costs the old ones (added after the results of sections 10 and 11)
+
+**Why.** Almost any two units can learn one task, so success on that task cannot tell the units apart. They may still
+differ in what learning there destroys. LIBERO-GR00T's units DiT 0, LLM 14 and LLM 15 are its top 3 on all five check
+tasks; the hypothesis is that they hold task information, and that learning there keeps old tasks better than learning
+in random units. The opposite is possible too: every task uses these units, so changing them may hurt all tasks.
+
+**Runs.** No training. LIBERO-GR00T after it learned F or I with all units, its own pair, base's pair, the random pair of
+section 5, or only the interface (10 finished models), each rolled out on A, B, D, E and J: 50 task evaluations.
+
+**Reading.** The mean success on the five old tasks, LIBERO-GR00T's pair against the random pair (before: 0.96). F and I
+must agree.
+
+| LIBERO-GR00T's pair keeps | Reading |
+|---|---|
+| more, by more than 0.1 | supports the hypothesis: learn new tasks in these units |
+| less, by more than 0.1 | the opposite: old tasks depend on these units, so protect them |
+| about the same | the choice of units does not matter for forgetting either |
+| nothing, and neither does the random pair (both below 0.1) | cannot be compared: continual learning needs a frozen interface, replay, or both |
+
+There is one random pair per task here, and the interface trained in all of these runs: the interface-only row shows how
+much forgetting it causes by itself.
+
+## 13. Follow-up: pairs with the interface frozen (added with section 12)
+
+**Why.** The interface trained in every few-unit run and reaches 0.6 to 0.8 by itself, so it may have covered for poor
+pairs. With it frozen, the pairs have to learn the task on their own.
+
+**Runs.** F and I from LIBERO-GR00T, whose interface already knows this robot (base's does not, so base is left out).
+Interface frozen, and trained: all 36 units (the reference), LIBERO-GR00T's pair, base's pair, or the three random pairs
+of section 11. The pairs are those of the earlier runs, so each compares directly with its version with the interface.
+12 trainings as in stage 2, rolled out at 500, 1000 and 3000 steps (36 task evaluations), and the change of every unit
+in the two all-units runs.
+
+**Reading**, at 3000 steps; 500 and 1000 only describe speed. A task counts only if all 36 units reach 0.5 on it.
+
+| LIBERO-GR00T's pair against the mean of the three random pairs | Reading |
+|---|---|
+| more than 0.1 better on F and I | supports the hypothesis: these units hold the task best, and the interface was hiding it |
+| on one of them only | partly supported; needs a second seed |
+| on neither | not supported, even without the interface's help |
+
+Two more readouts, without a threshold: whether the gap between the same three pairs (LIBERO-GR00T's, base's, random 1)
+is wider than with the interface training, and whether DiT 0, LLM 14 and LLM 15 still change most when the interface
+cannot. If they do not, the pilot's ranking depended on the interface.

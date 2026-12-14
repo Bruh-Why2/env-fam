@@ -74,10 +74,18 @@ class RunTests(unittest.TestCase):
                          [(("rand", 2), 0, 3), (("rand", 2), 1, 3), (("rand", 2), 2, 3)])
         self.assertIsNone(Run("base/F/rand2c").ranking_run)
         self.assertEqual(alone.save_at, RECIPE.speed_snapshots)
+        whole, pair = Run("libero/F/frozen/all"), Run("libero/F/frozen/swap2")
+        self.assertEqual((whole.budget, whole.stage, whole.interface_frozen, whole.ranking_run), (None, 3, True, None))
+        self.assertEqual((pair.budget, pair.stage, pair.interface_frozen, pair.ranking_run.name), (("swap", 2), 3, True, "base/F"))
+        self.assertEqual(pair.save_at, RECIPE.speed_snapshots)
+        self.assertEqual([n for n in ("libero", "base/C", "libero/F/frozen/all", "libero/F/top2", "libero/F/frozen/top2",
+                                      "libero/F/interface") if Run(n).has_change_profile], ["base/C", "libero/F/frozen/all"])
+        self.assertFalse(Run("libero/F/top2").interface_frozen)
         self.assertEqual([p.name for p in Run("libero/F/top2").weight_files()],
                          ["weights.safetensors", "weights.safetensors"])
         self.assertEqual(Run("libero/F/top2").weight_files()[0].parent.name, "libero")
-        for bad in ("libero/A", "base/F/top0", "x/F", "base/F/foo2", "base/F/interface2", "base/F/top2b", "base/F/rand0b", "base/F/rand2a", "base"):
+        for bad in ("libero/A", "base/F/top0", "x/F", "base/F/foo2", "base/F/interface2", "base/F/top2b", "base/F/rand0b", "base/F/rand2a", "base",
+                    "base/F/frozen/top2", "libero/F/frozen", "libero/F/frozen/interface", "libero/F/all", "libero/C/frozen/all2"):
             with self.assertRaises(ValueError):
                 Run(bad)
 
@@ -103,6 +111,10 @@ class RunTests(unittest.TestCase):
         self.assertEqual(drawn["I"][0], ["dit.block12", "dit.block14"])
         for pairs in drawn.values():
             self.assertEqual(len({tuple(p) for p in pairs}), 3)  # three different pairs per task
+        self.assertIsNone(choose_units(Run("libero/F/frozen/all"), units))
+        for which in ("swap2", "rand2", "rand2b", "rand2c"):  # the same pairs as with the interface training
+            same = f"base/F/{which}" if which.startswith("rand") else f"libero/F/{which}"
+            self.assertEqual(choose_units(Run(f"libero/F/frozen/{which}"), units), choose_units(Run(same), units))
         self.assertEqual(choose_units(Run("base/F/interface"), units), [])  # no unit; None would mean all
 
 
@@ -110,9 +122,9 @@ class PlanTests(unittest.TestCase):
     def test_counts_match_plan_md(self):
         items = planmod.items()
         kinds = [i["kind"] for i in items]
-        self.assertEqual(kinds.count("train"), 32 + 4 + 6)  # the pilot, interface-only, random pairs
-        self.assertEqual(kinds.count("change"), 10)
-        self.assertEqual(sum(len(i["tasks"]) for i in items if i["kind"] == "eval"), 58 + 12 + 6)
+        self.assertEqual(kinds.count("train"), 32 + 4 + 6 + 12)  # the pilot, interface-only, random pairs, frozen
+        self.assertEqual(kinds.count("change"), 10 + 2)
+        self.assertEqual(sum(len(i["tasks"]) for i in items if i["kind"] == "eval"), 58 + 12 + 6 + 50 + 36)
         self.assertEqual(len({planmod.key(i) for i in items}), len(items))
 
     def test_readiness(self):
@@ -339,6 +351,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn("## 10. Follow-up: base with random units", text)
         self.assertIn("| F | random 3 | - |", text)
         self.assertIn("F,base/F/rand2c,final,", (out / "success.csv").read_text())
+        self.assertIn("| F | LIBERO-GR00T's pair | - | 0.80 | 0.80 | 0.80 | 0.80 | 0.80 | 0.80 | 0.88", text)
+        self.assertIn("costs the old tasks less than in a random pair", text)
+        self.assertIn("without the interface's help, LIBERO-GR00T's pair beats random pairs on every task", text)
+        self.assertIn("- F, gap between the best and the worst of the same three pairs: 0.56 without the interface, 0.68 with it", text)
+        self.assertIn("A,libero/F/top2,final,0.8", (out / "success.csv").read_text())
         self.assertIn("| F | base | interface | 1.200 | 0.300 | - | 0.200 | 0.150 (750) |", text)
         self.assertIn("base/F/interface,750,0.15", (out / "held_out_loss.csv").read_text())
         self.assertIn("F,base/F/interface,step_000500,0.3", (out / "success.csv").read_text())
@@ -368,6 +385,30 @@ class ReportTests(unittest.TestCase):
             text = random_reading(0.72, 0.86, list(drawn))
             self.assertEqual((good in text, poor in text), expected, text)
         self.assertIn("not finished", random_reading(0.72, 0.86, [0.8, None, 0.8]))
+
+    def test_retention_and_frozen_readings(self):
+        from envfam.report import frozen_outcome, frozen_verdict, retention_outcome, retention_verdict
+
+        self.assertEqual(retention_verdict(0.6, 0.4), "keeps more than")
+        self.assertEqual(retention_verdict(0.4, 0.6), "keeps less than")
+        self.assertEqual(retention_verdict(0.5, 0.4), "keeps as much as")  # exactly 0.1 apart is not clearly more
+        self.assertIn("both lost", retention_verdict(0.02, 0.0))
+        self.assertIsNone(retention_verdict(None, 0.0))
+        self.assertIn("Supported", retention_outcome({"F": "keeps more than", "I": "keeps more than"}))
+        self.assertIn("Opposite", retention_outcome({"F": "keeps less than", "I": "keeps less than"}))
+        self.assertIn("Everything forgotten", retention_outcome({t: retention_verdict(0.0, 0.0) for t in "FI"}))
+        self.assertIn("Mixed", retention_outcome({"F": "keeps more than", "I": "keeps as much as"}))
+        self.assertIn("Not decided", retention_outcome({"F": "keeps more than", "I": None}))
+
+        self.assertEqual(frozen_verdict(0.9, 0.8, [0.5, 0.6, 0.7]), "better")
+        self.assertEqual(frozen_verdict(0.9, 0.8, [0.75, 0.8, 0.85]), "same")
+        self.assertEqual(frozen_verdict(0.9, 0.5, [0.7, 0.7, 0.7]), "worse")
+        self.assertEqual(frozen_verdict(0.2, 0.2, [0.0, 0.0, 0.0]), "not judged")
+        self.assertIsNone(frozen_verdict(0.9, None, [0.0, 0.0, 0.0]))
+        self.assertIn("**Supported", frozen_outcome({"F": "better", "I": "better"}))
+        self.assertIn("on F only", frozen_outcome({"F": "better", "I": "worse"}))
+        self.assertIn("Not supported", frozen_outcome({"F": "same", "I": "worse"}))
+        self.assertIn("not even all units learned F", frozen_outcome({"F": "not judged", "I": "better"}))
 
     def test_memory_summary(self):
         from envfam import timing

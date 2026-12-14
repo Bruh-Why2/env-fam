@@ -46,7 +46,7 @@ PILOT_CHECK = ("C", "F", "G", "H", "I")
 PILOT_BUDGET_TASKS = ("F", "G", "I")
 # The smoke test runs every kind of item once, on one check task.
 CHECK, BUDGET_TASKS = (("F",), ("F",)) if SCALE == "smoke" else (PILOT_CHECK, PILOT_BUDGET_TASKS)
-# The follow-ups (PLAN.md sections 10 and 11); without G, which every pilot run learned to 1.00.
+# The follow-ups (PLAN.md sections 10 to 13); without G, which every pilot run learned to 1.00.
 PILOT_FOLLOWUP_TASKS = ("F", "I")
 FOLLOWUP_TASKS = ("F",) if SCALE == "smoke" else PILOT_FOLLOWUP_TASKS
 
@@ -80,7 +80,7 @@ class Recipe:
     gate: float = 0.8
     # --- Stages 2 and 3: learning one check task ---
     task_steps: int = 3_000
-    speed_snapshots: tuple = (500, 1_000)  # rollouts here too: stage 2 on BUDGET_TASKS, interface-only runs
+    speed_snapshots: tuple = (500, 1_000)  # rollouts here too: stage 2 on BUDGET_TASKS, and the follow-ups of PLAN.md 10, 13
     budgets: tuple = (2, 8)  # top-k units of the top-k check
     control_k: int = 2  # units of the swap and random controls
     random_draws: int = 3  # random units from base: how many draws per task (PLAN.md section 11)

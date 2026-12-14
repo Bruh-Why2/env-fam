@@ -41,7 +41,11 @@ else:
     out.mkdir(parents=True, exist_ok=True)
     parts = run.split("/")
     sr = 0.9
-    if run == "base":
+    if parts[0] == "libero" and len(parts) > 1 and tasks[0] in "ABDEJ":  # the old tasks after learning a new one
+        sr = {"top2": 0.8, "rand2": 0.4}.get(parts[-1], 0.5)
+    elif "frozen" in parts:
+        sr = {"all": 0.9, "top2": 0.86, "swap2": 0.5}.get(parts[-1], 0.3)
+    elif run == "base":
         sr = 0.0
     elif run == "libero" and tasks[0] not in "ABDEJ":
         sr = 0.02

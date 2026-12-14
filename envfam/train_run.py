@@ -66,7 +66,7 @@ def main():
     model = load_run_model(config, run.start_run.weight_files() if run.start_run else [])
     all_units = list(units(model))
     chosen = choose_units(run, all_units)
-    apply_scope(model, chosen)
+    apply_scope(model, chosen, interface=not run.interface_frozen)
     trainable = sorted(trainable_named_parameters(model))
 
     train_demos, probe_demos = training_demos(run, mcfg)
@@ -78,12 +78,13 @@ def main():
         "budget": list(run.budget) if run.budget else None,
         "ranking_run": run.ranking_run.name if run.ranking_run else None,
         "units": chosen if chosen is not None else all_units, "all_units": all_units,
+        "interface": "frozen" if run.interface_frozen else "trained",
         "steps": run.steps, "save_at": list(run.save_at), "batch_seed": batches.seed,
         "demos": {k: repr(v) for k, v in {**train_demos, **probe_demos}.items()},
         "model": describe(model), "trainable_tensors": len(trainable), "recipe": RECIPE.__dict__,
         "scale": SCALE, "git": git_commit(), "slurm_job": os.environ.get("SLURM_JOB_ID"),
     }
-    print(f"{run}: units {info['units']}; {info['model']}", flush=True)
+    print(f"{run}: units {info['units']}; interface {info['interface']}; {info['model']}", flush=True)
     resume = (run.dir / "resume.pt").exists()
     if resume and run.read_json("run.json").get("units") != info["units"]:
         raise RuntimeError(f"{run}: resume.pt was trained on other units than chosen now; delete {run.dir} to restart")

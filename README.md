@@ -9,7 +9,7 @@ RTX PRO 6000 (cluster `gpu_large`, or `gpu_medium` at about twice the time). The
 ```
 envfam/
   config.py      paths, tasks (A-J, familiar A B D E J, check C F G H I), the frozen recipe, smoke sizes
-  units.py       the 36 units, scopes (which units train), unit choice of the few-unit runs (top / swap / rand / interface)
+  units.py       the 36 units, scopes (which units train), unit choice of the few-unit runs (top / swap / rand / interface), with or without the interface
   model.py       GR00T as NVIDIA's LIBERO fine-tune builds it; weight files
   data.py        demos per task, the held-out split, deterministic batches
   runs.py        run names (libero, base/F, libero/F/top2, ...) and where their files and results are
@@ -99,9 +99,9 @@ here: on this cluster it includes the file cache, so it sits at the job's limit 
 have been written. The job's log ends with what the worker's exit means: done (the report follows), blocked
 (a failed item or the gate), or stopped for the time limit (the successor carries on).
 
-**The follow-ups** (PLAN.md sections 10 and 11: only the interface, and base with random pairs) are part of the same
-plan: submitting the pilot again after it has finished runs only their 10 trainings and 18 rollouts, then rewrites the
-report.
+**The follow-ups** (PLAN.md sections 10 to 13: only the interface, base with random pairs, what a new task costs the old
+ones, and pairs with the interface frozen) are part of the same plan: submitting the pilot again after it has finished
+runs only the items that are new, then rewrites the report.
 
 A failed item is recorded in `$EF_RUNS_DIR/_failed/` and skipped (with everything that needs it). Items
 cut off by the end of a job are not failures: the next job resumes them. The next fresh
@@ -118,11 +118,12 @@ restarts from the base model (the schedule depends on the step count).
 
 `$EF_RUNS_DIR/<run>/` per run (see `envfam/runs.py`): weights (only what the run trained, fp32), snapshots,
 `run.json` (units, parameter counts, commit, job), `train_log.jsonl`, `change.json` (stage 2),
-`eval/<weights>/<task>.json` (rollouts). About 200 GB in total. A file with every trained parameter is 6.5 GB
+`eval/<weights>/<task>.json` (rollouts). About 270 GB in total. A file with every trained parameter is 6.5 GB
 (1.62 billion parameters in fp32, as counted in vla-unlearning's runs); the pilot keeps 24 of them
 (LIBERO-GR00T and its 10k snapshot, the 10 stage-2 runs, their 12 snapshots at 500 and 1000 steps: ~155 GB),
 21 stage-3 files of 1.7-2.7 GB (~40 GB), 12 interface-only
-files of 1.3 GB (~16 GB) and 6 random-pair files (~10 GB). A running training of all units adds its resume.pt (~19 GB)
+files of 1.3 GB (~16 GB), 6 random-pair files (~10 GB), and 36 frozen-interface files (~40 GB: 0.3-0.4 GB per
+pair, 5 GB with every unit). A running training of all units adds its resume.pt (~19 GB)
 until it finishes. If space runs short, the 12 stage-2 snapshots (~78 GB) can go once their rollouts are done.
 
 Rollouts are reproducible: the policy server reseeds the sampling noise from each observation (and the

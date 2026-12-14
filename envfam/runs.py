@@ -7,6 +7,8 @@
     <start>/<T>/rand<k> control: T from <start>, k units drawn at random (fixed seed per task and k)
     <start>/<T>/rand<k>b   the same with the second draw of k units (c: the third, ...; PLAN.md section 11)
     <start>/<T>/interface  follow-up (PLAN.md section 10): T from <start>, the interface alone, no unit trainable
+    libero/<T>/frozen/<which>  follow-up (PLAN.md section 13): the interface frozen, only units train; <which> is
+                        all (every unit) or top<k>, swap<k>, rand<k>, rand<k>b, ... as above
 
 Files of a run, under RUNS_DIR/<name>/:
     weights.safetensors       final weights (its trained parameters only); its existence marks the run done
@@ -14,7 +16,7 @@ Files of a run, under RUNS_DIR/<name>/:
     resume.pt                 resume checkpoint (deleted when the run is done)
     run.json                  what was trained: start, tasks, units, steps, parameter counts, commit, job
     train_log.jsonl           loss, learning rate, steps/s, data wait, GPU memory; held-out probe losses
-    change.json               (stage-2 runs) each unit's change, envfam/change.py
+    change.json               (stage-2 and frozen/all runs) each unit's change, envfam/change.py
     eval/<weights>/<T>.json   rollouts of task T with those weights (envfam/eval)
 The base model's rollouts are under RUNS_DIR/base/eval/base/. Which units a stage-3 run trains is decided by
 envfam/units.py (choose_units).
@@ -28,7 +30,8 @@ import re
 from envfam.config import BUDGET_TASKS, CHECK, FAMILIAR, RECIPE, RUNS_DIR
 
 STARTS = ("base", "libero")
-_NAME = re.compile(r"^(base|libero)/([A-J])(?:/(?:(top|swap|rand)(\d+)|(interface)|rand(\d+)([b-z])))?$")
+_NAME = re.compile(r"^(?P<start>base|libero)/(?P<task>[A-J])(?P<frozen>/frozen)?"
+                   r"(?:/(?:(?P<kind>top|swap|rand)(?P<k>\d+)(?P<draw>[b-z])?|(?P<whole>all|interface)))?$")
 
 
 def other(start: str) -> str:
@@ -40,25 +43,30 @@ class Run:
     name: str
 
     def __post_init__(self):
-        if self.name != "libero":
-            m = _NAME.match(self.name)
-            if not m or m.group(2) not in CHECK or int(m.group(4) or m.group(6) or 1) < 1:
-                raise ValueError(f"not a run of the pilot: {self.name!r}")
+        if self.name != "libero" and not self._valid():
+            raise ValueError(f"not a run of the pilot: {self.name!r}")
+
+    def _valid(self) -> bool:
+        m = _NAME.match(self.name)
+        if not m or m["task"] not in CHECK or int(m["k"] or 1) < 1 or (m["draw"] and m["kind"] != "rand"):
+            return False
+        if m["frozen"]:  # LIBERO-GR00T only: base's interface has not learned this robot's actions
+            return m["start"] == "libero" and bool(m["kind"] or m["whole"] == "all")
+        return m["whole"] != "all"  # without /frozen, all units is <start>/<T> itself
 
     # --- What the run is ---
 
-    @property
-    def _parts(self):
-        return _NAME.match(self.name).groups() if self.name != "libero" else (None,) * 7
+    def _part(self, name: str) -> str | None:
+        return _NAME.match(self.name)[name] if self.name != "libero" else None
 
     @property
     def start(self) -> str:
         """Where it starts: "base" (LIBERO-GR00T starts there too) or "libero"."""
-        return self._parts[0] or "base"
+        return self._part("start") or "base"
 
     @property
     def tasks(self) -> tuple[str, ...]:
-        return FAMILIAR if self.name == "libero" else (self._parts[1],)
+        return FAMILIAR if self.name == "libero" else (self._part("task"),)
 
     @property
     def task(self) -> str:
@@ -67,23 +75,29 @@ class Run:
     @property
     def budget(self) -> tuple[str, int] | None:
         """(kind, k) of a run that trains only k units (kind top / swap / rand, or interface with k = 0), None
-        for the default scope."""
-        kind, k, interface, later_k, _ = self._parts[2:]
-        if interface:
+        if every unit trains."""
+        if self._part("whole") == "interface":
             return ("interface", 0)
-        if later_k:
-            return ("rand", int(later_k))
-        return (kind, int(k)) if kind else None
+        return (self._part("kind"), int(self._part("k"))) if self._part("kind") else None
+
+    @property
+    def interface_frozen(self) -> bool:
+        return self._part("frozen") is not None
 
     @property
     def draw(self) -> int:
         """Which draw of random units a rand run trains: rand2 -> 0, rand2b -> 1, rand2c -> 2."""
-        letter = self._parts[6]
+        letter = self._part("draw")
         return ord(letter) - ord("a") if letter else 0
 
     @property
     def stage(self) -> int:
-        return 1 if self.name == "libero" else 3 if self.budget else 2
+        return 1 if self.name == "libero" else 3 if self.budget or self.interface_frozen else 2
+
+    @property
+    def has_change_profile(self) -> bool:
+        """Whether envfam/change.py can measure it: it learned one task and trained every unit."""
+        return self.name != "libero" and self.budget is None
 
     @property
     def steps(self) -> int:
@@ -94,7 +108,8 @@ class Run:
         if self.name == "libero":
             return RECIPE.libero_save_at
         # Learning-speed snapshots: only the runs whose snapshots are rolled out (plan.py).
-        rolled_out = (self.stage == 2 and self.task in BUDGET_TASKS) or self.budget == ("interface", 0)
+        rolled_out = ((self.stage == 2 and self.task in BUDGET_TASKS) or self.budget == ("interface", 0)
+                      or self.interface_frozen)
         return RECIPE.speed_snapshots if rolled_out else ()
 
     @property

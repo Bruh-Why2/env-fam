@@ -10,8 +10,8 @@ import json
 import math
 import statistics
 
-from envfam.config import PILOT_BUDGET_TASKS, PILOT_CHECK, PILOT_FOLLOWUP_TASKS, RUNS_DIR, SCALE, Recipe
-from envfam.plan import items, key
+from envfam.config import FAMILIAR, PILOT_BUDGET_TASKS, PILOT_CHECK, PILOT_FOLLOWUP_TASKS, RUNS_DIR, SCALE, Recipe
+from envfam.plan import items, key, retention_runs
 from envfam.runs import Run, eval_result
 
 def worker_setup() -> dict:
@@ -161,9 +161,12 @@ def projection(lines: list[str], stats: list[dict], evals: list[dict], spans: di
     n_interface = 2 * len(PILOT_FOLLOWUP_TASKS)
     n_stage3 = n_budget * (2 * len(pilot.budgets) + 3) + n_interface  # trainings of a few units or none
     n_stage3 += len(PILOT_FOLLOWUP_TASKS) * pilot.random_draws
-    n_speed = (2 * n_budget + n_interface) * len(pilot.speed_snapshots)
-    gpu_s = (overhead * (1 + 2 * n_check + n_stage3) + pilot.libero_steps / r_def
-             + 2 * n_check * pilot.task_steps / r_def + n_stage3 * pilot.task_steps / r_units + 2 * n_check * change_s)
+    n_frozen = len(PILOT_FOLLOWUP_TASKS) * (2 + pilot.random_draws)  # two pairs and the random ones
+    n_stage3 += n_frozen
+    n_all = 2 * n_check + len(PILOT_FOLLOWUP_TASKS)  # trainings of all units on one task: stage 2 and frozen/all
+    n_speed = (2 * n_budget + n_interface + n_frozen + len(PILOT_FOLLOWUP_TASKS)) * len(pilot.speed_snapshots)
+    gpu_s = (overhead * (1 + n_all + n_stage3) + pilot.libero_steps / r_def
+             + n_all * pilot.task_steps / r_def + n_stage3 * pilot.task_steps / r_units + n_all * change_s)
     libero_s = overhead + pilot.libero_steps / r_def
 
     ep_s = statistics.mean(e["ep_s"] for e in evals)
@@ -175,8 +178,10 @@ def projection(lines: list[str], stats: list[dict], evals: list[dict], spans: di
         if k.startswith("eval:") and tasks:
             eval_overheads.append(sum(e - s for s, e in v) - max(t["wall"] for t in tasks))
     eval_overhead = statistics.median(eval_overheads) if eval_overheads else 180.0
-    n_eval_items = 3 + 2 * n_check + n_speed + n_stage3  # floors x2 and the gate, stage 2, snapshots, stage 3
-    n_eval_tasks = 3 * n_check + 2 * n_check + n_speed + n_stage3
+    n_old = sum(len(retention_runs(t)) for t in PILOT_FOLLOWUP_TASKS)  # models rolled out on the old tasks
+    # floors x2 and the gate, one task learned with all units, snapshots, with a few units, the old tasks
+    n_eval_items = 3 + n_all + n_speed + n_stage3 + n_old
+    n_eval_tasks = 3 * n_check + n_all + n_speed + n_stage3 + n_old * len(FAMILIAR)
     eval_s = n_eval_items * eval_overhead + n_eval_tasks * per_task_s
 
     lines += ["### Projected pilot time (from this smoke test)", "",

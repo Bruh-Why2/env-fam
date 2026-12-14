@@ -59,8 +59,16 @@ class UnitTests(unittest.TestCase):
         alone = model()
         apply_scope(alone, [])  # the interface-only runs
         self.assertEqual(set(trainable_named_parameters(alone)), interface)
+        units_only = model()
+        apply_scope(units_only, chosen, interface=False)  # the frozen-interface runs
+        self.assertEqual(set(trainable_named_parameters(units_only)), expected - interface)
+        every_unit = model()
+        apply_scope(every_unit, None, interface=False)
+        self.assertEqual(set(trainable_named_parameters(every_unit)), default - interface)
         with self.assertRaises(ValueError):
             apply_scope(model(), ["dit.block99.self"])
+        with self.assertRaises(ValueError):
+            apply_scope(model(), [], interface=False)  # nothing would train
 
     def test_default_scope_is_unchanged(self):
         m = model()
@@ -99,6 +107,19 @@ class TrainTests(unittest.TestCase):
         self.assertEqual(saved, set(load_file(str(self.dir / "step_000002.safetensors"))))
         changed = {n for n, v in m.state_dict().items() if not torch.equal(v, start[n])}
         self.assertEqual(changed, saved)
+
+    def test_frozen_interface_training_changes_only_the_units(self):
+        for chosen in (["dit.block00.x-text", "vlm.layer03"], ["dit.block05.self", "dit.block06.x-image"], None):
+            with self.subTest(chosen=chosen):
+                m = model()
+                apply_scope(m, chosen, interface=False)
+                start, where = copy.deepcopy(m.state_dict()), self.dir / str(chosen)
+                where.mkdir()
+                train(where, m, batches(6), 6, {}, num_workers=0)
+                prefixes = {u: p for u, (_, p) in units(m).items()}
+                changed = {n for n, v in m.state_dict().items() if not torch.equal(v, start[n])}
+                self.assertEqual(changed, set(load_file(str(where / "weights.safetensors"))))
+                self.assertEqual({unit_of(n, prefixes) for n in changed}, set(chosen or prefixes))
 
     def test_snapshots_and_weight_round_trip(self):
         m = model()

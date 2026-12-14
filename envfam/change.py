@@ -1,4 +1,5 @@
-"""How much each unit of a stage-2 run changed (PLAN.md section 4).
+"""How much each unit changed in a run that trained them all: stage 2 (PLAN.md section 4), or with the interface
+frozen (section 13).
 
     python -m envfam.change --run base/F
 
@@ -125,11 +126,11 @@ def interface_weight_change(model, after: dict[str, torch.Tensor]) -> float:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--run", required=True, help="a stage-2 run, e.g. base/F")
+    parser.add_argument("--run", required=True, help="e.g. base/F or libero/F/frozen/all")
     args = parser.parse_args()
     run = Run(args.run)
-    if run.stage != 2:
-        raise ValueError(f"{run} is not a stage-2 run (start/task)")
+    if not run.has_change_profile:
+        raise ValueError(f"{run} did not learn one task with every unit (start/task or start/task/frozen/all)")
     if run.change_path.exists():
         print(f"{run.change_path} exists")
         return

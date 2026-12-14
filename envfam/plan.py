@@ -1,4 +1,4 @@
-"""The pilot's work items (PLAN.md sections 2-6, and the follow-ups of 10 and 11) and when each can run.
+"""The pilot's work items (PLAN.md sections 2-6, and the follow-ups of 10 to 13) and when each can run.
 
 An item is one of
     {"kind": "train",  "run": "libero/F/top2"}
@@ -27,6 +27,19 @@ def stage3_runs(task: str) -> list[str]:
 def random_runs(task: str) -> list[str]:
     """Base with random units, one run per draw; the first draw is the pair of libero/<task>/rand<k>."""
     return [f"base/{task}/rand{RECIPE.control_k}{'' if d == 0 else chr(ord('a') + d)}" for d in range(RECIPE.random_draws)]
+
+
+def retention_runs(task: str) -> list[str]:
+    """LIBERO-GR00T after learning `task` in different ways: rolled out on its own old tasks (PLAN.md section 12)."""
+    k = RECIPE.control_k
+    return [f"libero/{task}"] + [f"libero/{task}/{which}" for which in (f"top{k}", f"swap{k}", f"rand{k}", "interface")]
+
+
+def frozen_runs(task: str) -> list[str]:
+    """LIBERO-GR00T learning `task` with its interface frozen: all units, then the pairs (PLAN.md section 13)."""
+    k = RECIPE.control_k
+    drawn = [run.split("/")[-1] for run in random_runs(task)]
+    return [f"libero/{task}/frozen/{which}" for which in ("all", f"top{k}", f"swap{k}", *drawn)]
 
 
 def items() -> list[dict]:
@@ -61,6 +74,13 @@ def items() -> list[dict]:
     drawn = [(run, t) for t in FOLLOWUP_TASKS for run in random_runs(t)]
     plan += [train(run) for run, _ in drawn]
     plan += [evaluate(run, [t]) for run, t in drawn]
+    for t in FOLLOWUP_TASKS:
+        plan += [evaluate(run, FAMILIAR) for run in retention_runs(t)]
+    frozen = [(run, t) for t in FOLLOWUP_TASKS for run in frozen_runs(t)]
+    plan += [train(run) for run, _ in frozen]
+    plan += [{"kind": "change", "run": run} for run, _ in frozen if Run(run).has_change_profile]
+    plan += [evaluate(run, [t]) for run, t in frozen]
+    plan += [evaluate(run, [t], weights=f"step_{s:06d}") for run, t in frozen for s in RECIPE.speed_snapshots]
     return plan
 
 

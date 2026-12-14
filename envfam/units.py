@@ -9,7 +9,7 @@ Scopes:
     None (default)  NVIDIA's default trainable scope: projectors, VL layer norm, DiT, top-4 LLM layers
     [units]         the default scope minus the units not listed ([]: no unit). The "interface" (the default scope's
                     parameters outside the units: projectors, VL layer norm, timestep encoder, proj_out)
-                    always stays trainable.
+                    stays trainable, unless it is frozen too (interface=False; the frozen runs of PLAN.md section 13).
 
 Unit choice of a stage-3 run (envfam/runs.py names them): top<k> = the k units that changed most in the
 start's own stage-2 run on the task; swap<k> = the other start's top k; rand<k> = k units drawn at random
@@ -71,18 +71,20 @@ def trainable_named_parameters(model) -> dict[str, torch.nn.Parameter]:
     return {name: p for name, p in model.named_parameters() if p.requires_grad}
 
 
-def apply_scope(model, chosen: list[str] | None) -> None:
-    """Restrict the default scope to the interface plus the `chosen` units (None: keep the default scope)."""
-    if chosen is None:
-        return
+def apply_scope(model, chosen: list[str] | None, interface: bool = True) -> None:
+    """Restrict the default scope to the `chosen` units (None: all of them) plus the interface (interface=False:
+    without it)."""
     table = prefixes(model)
-    unknown = sorted(set(chosen) - set(table))
+    keep = set(table) if chosen is None else set(chosen)
+    unknown = sorted(keep - set(table))
     if unknown:
         raise ValueError(f"unknown units {unknown}")
+    if not keep and not interface:
+        raise ValueError("nothing would train: no units and no interface")
     for name, p in model.named_parameters():
         unit = unit_of(name, table)
-        if unit is not None and unit not in chosen:
-            p.requires_grad_(False)
+        if not (interface if unit is None else unit in keep):
+            p.requires_grad_(False)  # only ever freezes: what the default scope froze stays frozen
 
 
 def describe(model) -> dict:

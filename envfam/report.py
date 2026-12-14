@@ -5,7 +5,7 @@
 Writes <dir>/summary.md, <dir>/change_profiles.csv, <dir>/success.csv, <dir>/held_out_loss.csv and, if
 matplotlib is installed, <dir>/change_<T>.png and <dir>/budget_<T>.png. Works on a partial run: missing numbers show as "-".
 Section 7 (speed, memory and, in the smoke test, the projected pilot time) comes from envfam/timing.py;
-sections 8 and 10 are the follow-ups (PLAN.md sections 10 and 11), section 9 the held-out loss curves.
+sections 8 and 10-12 are the follow-ups (PLAN.md sections 10-13), section 9 the held-out loss curves.
 """
 
 import argparse
@@ -16,7 +16,8 @@ import statistics
 
 from envfam import timing
 from envfam.config import BUDGET_TASKS, CHECK, FAMILIAR, FOLLOWUP_TASKS, RECIPE, SCALE
-from envfam.plan import failed_path, gate, is_done, items, key, random_runs, stage3_runs
+from envfam.plan import (failed_path, frozen_runs, gate, is_done, items, key, random_runs, retention_runs,
+                         stage3_runs)
 from envfam.runs import STARTS, Run, eval_result
 from envfam.units import ranking
 
@@ -332,7 +333,7 @@ def section_loss(lines: list[str], out: Path) -> None:
         for t in BUDGET_TASKS:
             names = [f"{start}/{t}" for start in STARTS] + stage3_runs(t)
             if t in FOLLOWUP_TASKS:
-                names += [f"{start}/{t}/interface" for start in STARTS] + random_runs(t)
+                names += [f"{start}/{t}/interface" for start in STARTS] + random_runs(t) + frozen_runs(t)
             for run in sorted(names, key=lambda n: STARTS.index(n.split("/")[0])):  # stable: by start
                 curve = {r["step"]: r["probe"][f"{t}:held-out"] for r in Run(run).train_log()
                          if f"{t}:held-out" in r.get("probe", {})}
@@ -340,7 +341,7 @@ def section_loss(lines: list[str], out: Path) -> None:
                     continue
                 writer.writerows([run, step, loss] for step, loss in sorted(curve.items()))
                 best = min(curve, key=curve.get)
-                label = run.split("/")[2] if run.count("/") == 2 else "all units"
+                label = run.split("/", 2)[2] if run.count("/") >= 2 else "all units"
                 lines.append(f"| {t} | {run.split('/')[0]} | {label} | " +
                              " | ".join(f"{curve[s]:.3f}" if s in curve else "-" for s in shown) +
                              f" | {curve[best]:.3f} ({best}) |")
@@ -382,6 +383,133 @@ def random_reading(own: float | None, swapped: float | None, drawn: list[float |
         found.append("**base's pair is worse than random**")
     return (f"random pairs {mean:.2f} on average ({min(drawn):.2f} to {max(drawn):.2f}), base's {own:.2f}, "
             f"LIBERO-GR00T's {swapped:.2f}: {' and '.join(found) or 'no clear difference'}.")
+
+
+# The ways LIBERO-GR00T learned a task, by the last part of the run's name ("": all units).
+def way(run: str) -> str:
+    k = RECIPE.control_k
+    last = run.split("/", 2)[2].removeprefix("frozen/") if run.count("/") >= 2 else "all"
+    named = {"all": "all units", "interface": "interface only", f"top{k}": "LIBERO-GR00T's pair", f"swap{k}": "base's pair"}
+    return named.get(last) or f"random pair {Run(run).draw + 1}"
+
+
+def section_retention(lines: list[str], rows: list[dict]) -> None:
+    """LIBERO-GR00T's old tasks after it learned a new one in different ways, read by PLAN.md section 12."""
+    lines += ["## 11. Follow-up: what learning a new task costs the old ones (PLAN.md section 12)", "",
+              f"Success of LIBERO-GR00T on its own five tasks before and after it learned a new one for "
+              f"{RECIPE.task_steps} steps. The interface trained in all of these runs.", "",
+              "| learned | trained | units | " + " | ".join(f"old {o}" for o in FAMILIAR) + " | old mean | new task |",
+              "|---|---|---|" + "---|" * (len(FAMILIAR) + 2)]
+
+    def cells(run: str) -> str:
+        rates = [sr(run, o) for o in FAMILIAR]
+        mean = None if None in rates else statistics.mean(rates)
+        return " | ".join("-" if r is None else f"{r:.2f}" for r in [*rates, mean])
+
+    lines.append(f"| nothing | - | - | {cells('libero')} | - |")
+    verdicts, readings = {}, []
+    for t in FOLLOWUP_TASKS:
+        means = {}
+        for run in retention_runs(t):
+            rates = [sr(run, o) for o in FAMILIAR]
+            means[way(run)] = None if None in rates else statistics.mean(rates)
+            chosen = "all" if Run(run).budget is None else trained_units(run)
+            lines.append(f"| {t} | {way(run)} | {chosen} | {cells(run)} | {fmt(run, t)} |")
+            rows += [{"task": o, "run": run, "weights": "final", "success_rate": r} for o, r in zip(FAMILIAR, rates)]
+        verdicts[t] = retention_verdict(means["LIBERO-GR00T's pair"], means["random pair 1"])
+        readings.append(f"- {t}: LIBERO-GR00T's pair {verdicts[t] or 'not finished'}"
+                        + (" the random pair." if verdicts[t] in ("keeps more than", "keeps less than", "keeps as much as") else "."))
+    lines += ["", f"More or less: more than {NOISE} apart in the mean over the old tasks.", "", *readings, "",
+              retention_outcome(verdicts), ""]
+
+
+def retention_verdict(pair: float | None, drawn: float | None) -> str | None:
+    """LIBERO-GR00T's pair against the random pair, by mean success on the old tasks."""
+    if pair is None or drawn is None:
+        return None
+    if max(pair, drawn) < NOISE:
+        return "and the random pair both lost the old tasks"
+    if not within(drawn, pair):
+        return "keeps more than"
+    return "keeps as much as" if within(pair, drawn) else "keeps less than"
+
+
+def retention_outcome(verdicts: dict) -> str:
+    found = set(verdicts.values())
+    if None in found:
+        return "Not decided: not all rollouts are finished."
+    if len(found) > 1:
+        return "**Mixed**: the new tasks disagree; read the table."
+    return {
+        "keeps more than": "**Supported**: learning in LIBERO-GR00T's pair costs the old tasks less than in a random pair.",
+        "keeps less than": "**Opposite**: learning in LIBERO-GR00T's pair costs the old tasks more than in a random pair, "
+                           "as if they share those units. Protect these units rather than train them.",
+        "keeps as much as": "**No difference**: which pair learns the new task does not change what the old ones lose.",
+        "and the random pair both lost the old tasks": "**Everything forgotten** with either pair, so the pairs cannot be "
+                                                       "compared. Continual learning needs a frozen interface, replay, or both.",
+    }[found.pop()]
+
+
+def section_frozen(lines: list[str], rows: list[dict]) -> None:
+    """LIBERO-GR00T learning with its interface frozen, read by PLAN.md section 13."""
+    k = RECIPE.control_k
+    snaps = [f"step_{s:06d}" for s in RECIPE.speed_snapshots]
+    lines += ["## 12. Follow-up: pairs without the interface's help (PLAN.md section 13)", "",
+              "LIBERO-GR00T learns the task with its interface frozen, so only the named units train. Last column: the "
+              "same units with the interface training too (sections 3 and 5).", "",
+              "| task | trained | units | " + " | ".join(f"SR @{s}" for s in RECIPE.speed_snapshots) +
+              f" | SR @{RECIPE.task_steps} | @{RECIPE.task_steps}, interface trained |",
+              "|---|---|---|" + "---|" * (len(snaps) + 2)]
+    readings, better = [], {}
+    for t in FOLLOWUP_TASKS:
+        runs = frozen_runs(t)
+        whole, own, swapped, drawn = runs[0], f"libero/{t}/frozen/swap{k}", f"libero/{t}/frozen/top{k}", runs[3:]
+        free = {run: run.replace("/frozen/all", "").replace("/frozen", "") for run in runs}
+        for run in runs:
+            chosen = "all" if run == whole else trained_units(run)
+            lines.append(f"| {t} | {way(run)} | {chosen} | " + " | ".join(fmt(run, t, w) for w in snaps) +
+                         f" | {fmt(run, t)} | {fmt(free[run], t)} |")
+            rows += [{"task": t, "run": run, "weights": w, "success_rate": sr(run, t, w)} for w in [*snaps, "final"]]
+        for w, step in [*zip(snaps, RECIPE.speed_snapshots), ("final", RECIPE.task_steps)]:
+            readings.append(f"- {t} at {step}: " + random_reading(sr(own, t, w), sr(swapped, t, w), [sr(r, t, w) for r in drawn]))
+        pairs = [own, swapped, drawn[0]]  # the pairs that also ran with the interface training
+        spread = [[sr(r, t) for r in pairs], [sr(free[r], t) for r in pairs]]
+        if None not in spread[0] + spread[1]:
+            readings.append(f"- {t}, gap between the best and the worst of the same three pairs: "
+                            f"{max(spread[0]) - min(spread[0]):.2f} without the interface, "
+                            f"{max(spread[1]) - min(spread[1]):.2f} with it")
+        with_i, without = change(f"libero/{t}"), change(whole)
+        if with_i and without:
+            n = max(RECIPE.budgets)
+            readings.append(f"- {t}, units that change most (top {n}): without the interface {' '.join(map(short, top(without, n)))}; "
+                            f"with it {' '.join(map(short, top(with_i, n)))} (Jaccard {jaccard(top(without, n), top(with_i, n)):.2f})")
+        better[t] = frozen_verdict(sr(whole, t), sr(swapped, t), [sr(r, t) for r in drawn])
+    lines += ["", f"Better or worse: more than {NOISE} apart, against the mean of the random pairs. "
+              f"Step {RECIPE.task_steps} decides.", "", *readings, "", frozen_outcome(better), ""]
+
+
+def frozen_verdict(whole: float | None, pair: float | None, drawn: list[float | None]) -> str | None:
+    """Whether LIBERO-GR00T's pair beats the random pairs when only units train (None: not finished)."""
+    if None in (whole, pair, *drawn):
+        return None
+    if whole < LEARNED:
+        return "not judged"
+    mean = statistics.mean(drawn)
+    return "better" if not within(mean, pair) else "same" if within(pair, mean) else "worse"
+
+
+def frozen_outcome(verdicts: dict) -> str:
+    if None in verdicts.values():
+        return "Not decided: not all runs are finished."
+    if "not judged" in verdicts.values():
+        return ("**Not decided**: without the interface not even all units learned " +
+                ", ".join(t for t, v in verdicts.items() if v == "not judged") + ".")
+    if set(verdicts.values()) == {"better"}:
+        return "**Supported**: without the interface's help, LIBERO-GR00T's pair beats random pairs on every task."
+    if "better" in verdicts.values():
+        return ("**Partly supported**: LIBERO-GR00T's pair beats random pairs on " +
+                ", ".join(t for t, v in verdicts.items() if v == "better") + " only.")
+    return "**Not supported**: even without the interface's help, LIBERO-GR00T's pair is no better than random pairs."
 
 
 # --- Figures (optional) ---------------------------------------------------------------------------------
@@ -459,6 +587,8 @@ def main():
     section_interface(lines, rows)
     section_loss(lines, out)
     section_random(lines, rows)
+    section_retention(lines, rows)
+    section_frozen(lines, rows)
     with open(out / "success.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=["task", "run", "weights", "success_rate"])
         writer.writeheader()

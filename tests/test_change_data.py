@@ -97,6 +97,14 @@ class ChangeTests(unittest.TestCase):
         self.assertGreater(interface_weight_change(m, after), 0)
         self.assertTrue(all(v["change"] == 0.0 for v in unit_changes(m, after, [frames()]).values()))
 
+    def test_weights_without_the_interface(self):
+        m = model()  # a frozen/all run's file holds the units only
+        after = {n: v for n, v in after_state(m).items() if n.startswith(("action_head.model.transformer_blocks.",
+                                                                         "backbone.model.language_model.model.layers."))}
+        after["action_head.model.transformer_blocks.3.ff.weight"] += 1.0
+        self.assertEqual(interface_weight_change(m, after), 0.0)
+        self.assertEqual([u for u, v in unit_changes(m, after, [frames()]).items() if v["change"] > 0], ["dit.block03.self"])
+
     def test_missing_unit_weights_are_refused(self):
         m = model()
         after = after_state(m)
