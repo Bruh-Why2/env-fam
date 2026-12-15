@@ -11,7 +11,7 @@ import math
 import statistics
 
 from envfam.config import FAMILIAR, PILOT_BUDGET_TASKS, PILOT_CHECK, PILOT_FOLLOWUP_TASKS, RUNS_DIR, SCALE, Recipe
-from envfam.plan import items, key, retention_runs
+from envfam.plan import frozen_runs, items, key, retention_runs
 from envfam.runs import Run, eval_result
 
 def worker_setup() -> dict:
@@ -178,7 +178,7 @@ def projection(lines: list[str], stats: list[dict], evals: list[dict], spans: di
         if k.startswith("eval:") and tasks:
             eval_overheads.append(sum(e - s for s, e in v) - max(t["wall"] for t in tasks))
     eval_overhead = statistics.median(eval_overheads) if eval_overheads else 180.0
-    n_old = sum(len(retention_runs(t)) for t in PILOT_FOLLOWUP_TASKS)  # models rolled out on the old tasks
+    n_old = sum(len(retention_runs(t)) + len(frozen_runs(t)) for t in PILOT_FOLLOWUP_TASKS)  # rolled out on old tasks
     # floors x2 and the gate, one task learned with all units, snapshots, with a few units, the old tasks
     n_eval_items = 3 + n_all + n_speed + n_stage3 + n_old
     n_eval_tasks = 3 * n_check + n_all + n_speed + n_stage3 + n_old * len(FAMILIAR)

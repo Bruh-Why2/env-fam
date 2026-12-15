@@ -5,7 +5,7 @@
 Writes <dir>/summary.md, <dir>/change_profiles.csv, <dir>/success.csv, <dir>/held_out_loss.csv and, if
 matplotlib is installed, <dir>/change_<T>.png and <dir>/budget_<T>.png. Works on a partial run: missing numbers show as "-".
 Section 7 (speed, memory and, in the smoke test, the projected pilot time) comes from envfam/timing.py;
-sections 8 and 10-12 are the follow-ups (PLAN.md sections 10-13), section 9 the held-out loss curves.
+sections 8 and 10-13 are the follow-ups (PLAN.md sections 10-14), section 9 the held-out loss curves.
 """
 
 import argparse
@@ -395,59 +395,91 @@ def way(run: str) -> str:
 
 def section_retention(lines: list[str], rows: list[dict]) -> None:
     """LIBERO-GR00T's old tasks after it learned a new one in different ways, read by PLAN.md section 12."""
-    lines += ["## 11. Follow-up: what learning a new task costs the old ones (PLAN.md section 12)", "",
-              f"Success of LIBERO-GR00T on its own five tasks before and after it learned a new one for "
-              f"{RECIPE.task_steps} steps. The interface trained in all of these runs.", "",
+    old_tasks_section(lines, rows, "## 11. Follow-up: what learning a new task costs the old ones (PLAN.md section 12)",
+                      "The interface trained in all of these runs.", retention_runs, frozen=False)
+
+
+def section_frozen_retention(lines: list[str], rows: list[dict]) -> None:
+    """The same for the runs with the interface frozen (section 12), read by PLAN.md section 14."""
+    old_tasks_section(lines, rows, "## 13. Follow-up: what the pairs alone cost the old ones (PLAN.md section 14)",
+                      "The interface was frozen in all of these runs, so only the named units changed.", frozen_runs,
+                      frozen=True)
+
+
+def old_tasks_section(lines: list[str], rows: list[dict], title: str, note: str, runs_of, frozen: bool) -> None:
+    """A table of LIBERO-GR00T's success on its own five tasks after learning each new task in each way, and the
+    reading: LIBERO-GR00T's pair against the random pair(s), by mean success on the old tasks."""
+    lines += [title, "", f"Success of LIBERO-GR00T on its own five tasks before and after it learned a new one for "
+              f"{RECIPE.task_steps} steps. {note}", "",
               "| learned | trained | units | " + " | ".join(f"old {o}" for o in FAMILIAR) + " | old mean | new task |",
               "|---|---|---|" + "---|" * (len(FAMILIAR) + 2)]
 
+    def rates(run: str) -> tuple[list, float | None]:
+        r = [sr(run, o) for o in FAMILIAR]
+        return r, None if None in r else statistics.mean(r)
+
     def cells(run: str) -> str:
-        rates = [sr(run, o) for o in FAMILIAR]
-        mean = None if None in rates else statistics.mean(rates)
-        return " | ".join("-" if r is None else f"{r:.2f}" for r in [*rates, mean])
+        r, mean = rates(run)
+        return " | ".join("-" if x is None else f"{x:.2f}" for x in [*r, mean])
 
     lines.append(f"| nothing | - | - | {cells('libero')} | - |")
     verdicts, readings = {}, []
     for t in FOLLOWUP_TASKS:
         means = {}
-        for run in retention_runs(t):
-            rates = [sr(run, o) for o in FAMILIAR]
-            means[way(run)] = None if None in rates else statistics.mean(rates)
+        for run in runs_of(t):
+            r, means[way(run)] = rates(run)
             chosen = "all" if Run(run).budget is None else trained_units(run)
             lines.append(f"| {t} | {way(run)} | {chosen} | {cells(run)} | {fmt(run, t)} |")
-            rows += [{"task": o, "run": run, "weights": "final", "success_rate": r} for o, r in zip(FAMILIAR, rates)]
-        verdicts[t] = retention_verdict(means["LIBERO-GR00T's pair"], means["random pair 1"])
-        readings.append(f"- {t}: LIBERO-GR00T's pair {verdicts[t] or 'not finished'}"
-                        + (" the random pair." if verdicts[t] in ("keeps more than", "keeps less than", "keeps as much as") else "."))
+            rows += [{"task": o, "run": run, "weights": "final", "success_rate": x} for o, x in zip(FAMILIAR, r)]
+        drawn = [m for name, m in means.items() if name.startswith("random pair")]
+        pair = means["LIBERO-GR00T's pair"]
+        verdicts[t] = retention_verdict(pair, drawn)
+        against = "the random pair" if len(drawn) == 1 else f"the {len(drawn)} random pairs on average"
+        detail = "" if None in (pair, *drawn) else f" ({pair:.2f} against {statistics.mean(drawn):.2f})"
+        readings.append(f"- {t}: LIBERO-GR00T's pair " + (
+            "not finished." if verdicts[t] is None else
+            f"{verdicts[t]}." if verdicts[t].startswith("and") else f"{verdicts[t]} {against}{detail}."))
+    if frozen:
+        readings.append("- Random pairs with an LLM layer, as large as LIBERO-GR00T's pair: " + (", ".join(
+            f"{t} {way(run)} {statistics.mean(rates(run)[0]):.2f}" for t in FOLLOWUP_TASKS for run in runs_of(t)
+            if "random" in way(run) and "v" in trained_units(run).replace("-", "") and rates(run)[1] is not None)
+            or "none, or not finished"))
     lines += ["", f"More or less: more than {NOISE} apart in the mean over the old tasks.", "", *readings, "",
-              retention_outcome(verdicts), ""]
+              retention_outcome(verdicts, frozen), ""]
 
 
-def retention_verdict(pair: float | None, drawn: float | None) -> str | None:
-    """LIBERO-GR00T's pair against the random pair, by mean success on the old tasks."""
-    if pair is None or drawn is None:
+def retention_verdict(pair: float | None, drawn: float | list | None) -> str | None:
+    """LIBERO-GR00T's pair against the random pair(s), by mean success on the old tasks: drawn is one random pair's
+    mean or a list of them (compared with their average)."""
+    drawn = drawn if isinstance(drawn, list) else [drawn]
+    if pair is None or not drawn or None in drawn:
         return None
-    if max(pair, drawn) < NOISE:
-        return "and the random pair both lost the old tasks"
-    if not within(drawn, pair):
+    if max(pair, *drawn) < NOISE:
+        return "and the random pairs all lost the old tasks" if len(drawn) > 1 else "and the random pair both lost the old tasks"
+    mean = statistics.mean(drawn)
+    if not within(mean, pair):
         return "keeps more than"
-    return "keeps as much as" if within(pair, drawn) else "keeps less than"
+    return "keeps as much as" if within(pair, mean) else "keeps less than"
 
 
-def retention_outcome(verdicts: dict) -> str:
+def retention_outcome(verdicts: dict, frozen: bool = False) -> str:
     found = set(verdicts.values())
     if None in found:
         return "Not decided: not all rollouts are finished."
     if len(found) > 1:
         return "**Mixed**: the new tasks disagree; read the table."
+    outcome = found.pop()
+    if outcome.startswith("and"):
+        return ("**Everything forgotten** with every pair, even with the interface frozen: two units are enough to "
+                "overwrite the old tasks. Continual learning needs replay (or another way to protect them)." if frozen else
+                "**Everything forgotten** with either pair, so the pairs cannot be compared. Continual learning needs a "
+                "frozen interface, replay, or both.")
     return {
-        "keeps more than": "**Supported**: learning in LIBERO-GR00T's pair costs the old tasks less than in a random pair.",
-        "keeps less than": "**Opposite**: learning in LIBERO-GR00T's pair costs the old tasks more than in a random pair, "
+        "keeps more than": "**Supported**: learning in LIBERO-GR00T's pair costs the old tasks less than in random pairs.",
+        "keeps less than": "**Opposite**: learning in LIBERO-GR00T's pair costs the old tasks more than in random pairs, "
                            "as if they share those units. Protect these units rather than train them.",
         "keeps as much as": "**No difference**: which pair learns the new task does not change what the old ones lose.",
-        "and the random pair both lost the old tasks": "**Everything forgotten** with either pair, so the pairs cannot be "
-                                                       "compared. Continual learning needs a frozen interface, replay, or both.",
-    }[found.pop()]
+    }[outcome]
 
 
 def section_frozen(lines: list[str], rows: list[dict]) -> None:
@@ -589,6 +621,7 @@ def main():
     section_random(lines, rows)
     section_retention(lines, rows)
     section_frozen(lines, rows)
+    section_frozen_retention(lines, rows)
     with open(out / "success.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=["task", "run", "weights", "success_rate"])
         writer.writeheader()

@@ -124,7 +124,7 @@ class PlanTests(unittest.TestCase):
         kinds = [i["kind"] for i in items]
         self.assertEqual(kinds.count("train"), 32 + 4 + 6 + 12)  # the pilot, interface-only, random pairs, frozen
         self.assertEqual(kinds.count("change"), 10 + 2)
-        self.assertEqual(sum(len(i["tasks"]) for i in items if i["kind"] == "eval"), 58 + 12 + 6 + 50 + 36)
+        self.assertEqual(sum(len(i["tasks"]) for i in items if i["kind"] == "eval"), 58 + 12 + 6 + 50 + 36 + 60)
         self.assertEqual(len({planmod.key(i) for i in items}), len(items))
 
     def test_readiness(self):
@@ -352,10 +352,13 @@ class ReportTests(unittest.TestCase):
         self.assertIn("| F | random 3 | - |", text)
         self.assertIn("F,base/F/rand2c,final,", (out / "success.csv").read_text())
         self.assertIn("| F | LIBERO-GR00T's pair | - | 0.80 | 0.80 | 0.80 | 0.80 | 0.80 | 0.80 | 0.88", text)
-        self.assertIn("costs the old tasks less than in a random pair", text)
+        self.assertIn("costs the old tasks less than in random pairs", text)
         self.assertIn("without the interface's help, LIBERO-GR00T's pair beats random pairs on every task", text)
         self.assertIn("- F, gap between the best and the worst of the same three pairs: 0.56 without the interface, 0.68 with it", text)
         self.assertIn("A,libero/F/top2,final,0.8", (out / "success.csv").read_text())
+        self.assertIn("## 13. Follow-up: what the pairs alone cost the old ones", text)
+        self.assertIn("- F: LIBERO-GR00T's pair keeps more than the 3 random pairs on average (0.80 against 0.47).", text)
+        self.assertIn("A,libero/F/frozen/rand2c,final,0.5", (out / "success.csv").read_text())
         self.assertIn("| F | base | interface | 1.200 | 0.300 | - | 0.200 | 0.150 (750) |", text)
         self.assertIn("base/F/interface,750,0.15", (out / "held_out_loss.csv").read_text())
         self.assertIn("F,base/F/interface,step_000500,0.3", (out / "success.csv").read_text())
@@ -394,6 +397,13 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(retention_verdict(0.5, 0.4), "keeps as much as")  # exactly 0.1 apart is not clearly more
         self.assertIn("both lost", retention_verdict(0.02, 0.0))
         self.assertIsNone(retention_verdict(None, 0.0))
+        self.assertEqual(retention_verdict(0.6, [0.3, 0.4, 0.6]), "keeps more than")  # against their mean, 0.43
+        self.assertEqual(retention_verdict(0.6, [0.4, 0.5, 0.6]), "keeps as much as")  # mean exactly 0.1 below
+        self.assertIn("all lost", retention_verdict(0.05, [0.0, 0.09, 0.02]))
+        self.assertEqual(retention_verdict(0.05, [0.0, 0.0, 0.3]), "keeps as much as")  # one pair kept something
+        self.assertIsNone(retention_verdict(0.6, [0.3, None, 0.6]))
+        self.assertIn("even with the interface frozen", retention_outcome({t: "and the random pairs all lost the old tasks"
+                                                                           for t in "FI"}, frozen=True))
         self.assertIn("Supported", retention_outcome({"F": "keeps more than", "I": "keeps more than"}))
         self.assertIn("Opposite", retention_outcome({"F": "keeps less than", "I": "keeps less than"}))
         self.assertIn("Everything forgotten", retention_outcome({t: retention_verdict(0.0, 0.0) for t in "FI"}))

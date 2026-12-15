@@ -311,3 +311,31 @@ in the two all-units runs.
 Two more readouts, without a threshold: whether the gap between the same three pairs (LIBERO-GR00T's, base's, random 1)
 is wider than with the interface training, and whether DiT 0, LLM 14 and LLM 15 still change most when the interface
 cannot. If they do not, the pilot's ranking depended on the interface.
+
+**Results of sections 12 and 13** (176 of 176 items). After learning F every model lost all five old tasks, even the
+one that trained only the interface; after learning I, LIBERO-GR00T's pair kept 0.25 on average, the random pair 0.10
+and base's pair 0.09 (mixed: F and I disagree). With the interface frozen, all 36 units still learned F (0.92) and I
+(0.98), and at 3000 steps LIBERO-GR00T's pair was no better than random pairs (not supported). It learned I faster (0.76
+at 500 steps against 0.38 to 0.54), and so did every pair with an LLM layer on both tasks. DiT 0, LLM 14 and LLM 15
+still change most with the interface frozen.
+
+## 14. Follow-up: what the pairs alone cost the old ones (added after the results of sections 12 and 13)
+
+**Why.** Section 12 cannot tell the pairs apart where it matters: the interface trained there too, and training it alone
+wiped out the old tasks. With the interface frozen, only the two units change, so any loss on the old tasks is theirs.
+
+**Runs.** No training. The 12 finished models of section 13 (F and I; all 36 units, LIBERO-GR00T's pair, base's pair,
+the three random pairs), each rolled out on A, B, D, E and J: 60 task evaluations.
+
+**Reading.** The mean success on the five old tasks of LIBERO-GR00T's pair against the average of the three random
+pairs (before: 0.96). F and I must agree.
+
+| LIBERO-GR00T's pair keeps | Reading |
+|---|---|
+| more, by more than 0.1 | supports the hypothesis: learn new tasks in these units |
+| less, by more than 0.1 | the opposite: old tasks depend on these units, so protect them |
+| about the same | the choice of units does not change what is forgotten |
+| nothing, and neither does any random pair (all below 0.1) | two units are enough to overwrite the old tasks: continual learning needs replay |
+
+Without a threshold: the random pair with an LLM layer on F (DiT 26, LLM 12) is as large as LIBERO-GR00T's pair. If it
+keeps as much, the effect may belong to LLM layers or to size rather than to these units; on I no random pair has one.

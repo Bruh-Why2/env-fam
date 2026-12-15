@@ -1,4 +1,4 @@
-"""The pilot's work items (PLAN.md sections 2-6, and the follow-ups of 10 to 13) and when each can run.
+"""The pilot's work items (PLAN.md sections 2-6, and the follow-ups of 10 to 14) and when each can run.
 
 An item is one of
     {"kind": "train",  "run": "libero/F/top2"}
@@ -81,6 +81,7 @@ def items() -> list[dict]:
     plan += [{"kind": "change", "run": run} for run, _ in frozen if Run(run).has_change_profile]
     plan += [evaluate(run, [t]) for run, t in frozen]
     plan += [evaluate(run, [t], weights=f"step_{s:06d}") for run, t in frozen for s in RECIPE.speed_snapshots]
+    plan += [evaluate(run, FAMILIAR) for run, _ in frozen]  # what the units alone cost the old tasks
     return plan
 
 
